@@ -1,0 +1,152 @@
+# 家計簿（自分用PWA）
+
+iPhoneのホーム画面に追加して使う、自分用の家計簿Webアプリです。
+
+- ホーム：今月の残り・収入・支出と、収入のうち使った割合
+- 支出・収入の入力（金額・日付・カテゴリ・メモ）。カテゴリはアイコンと色つき
+- 予算：カテゴリごとに毎月の上限を決めて、残り額・使った割合・1日あたりの目安を輪グラフとバーで表示。80%で注意、超えるとオーバーの色になります
+- 履歴：月ごとの記録と合計
+- 集計：カテゴリ別のドーナツグラフ、日ごとの支出、半年の推移
+- 月ごとの書き出し：集計タブの「CSVで書き出す」（明細と集計を1つのファイルに。Excelで開けます）と「PDFにする」（印刷の画面からPDFとして保存）
+- カテゴリの追加・並べ替え・削除
+- パスワードで暗号化したバックアップの書き出しと読み込み（予算も含みます）
+- Googleドライブへの毎日の自動バックアップ（その日はじめて開いたとき。下の5章）
+- ダークモード対応、オフラインでも動きます
+
+見た目のルールは `STYLE.md`（スタイルガイド「静かなインク」）にまとめています。
+
+## データの安全について
+
+- 記録は **iPhoneの中（IndexedDB）だけ** に保存します。サーバーやGitHubには送りません。
+- アプリ内の設定（CSP）で、外部への通信はGoogleドライブ（自分でつないだときだけ）以外できないようにしています。
+- バックアップは AES-GCM（256bit）で暗号化し、鍵はパスワードから PBKDF2（SHA-256、60万回）で作ります。パスワードを知らない人は中身を読めません。
+- パスワードはどこにも保存しません。**忘れると誰にも戻せない** ので、パスワード管理アプリなどに控えてください。
+- リポジトリにはアプリのコードだけを入れます。バックアップファイルは `.gitignore` で除外しています。
+
+## 1. GitHubに公開する（GitHub Pages）
+
+無料プランの GitHub Pages は **公開リポジトリ** で使います。公開されるのはコードだけで、家計簿のデータは入りません。
+
+1. https://github.com にログインし、右上の「＋」→「New repository」を押します。
+2. Repository name に `kakeibo` と入れ、「Public」を選んで「Create repository」を押します。
+3. 次の画面の「uploading an existing file」を押します。
+4. zipを展開した `kakeibo-app` フォルダの **中身**（`index.html`、`js` フォルダ、`icons` フォルダなど全部）をパソコンのブラウザにドラッグし、「Commit changes」を押します。
+5. リポジトリの「Settings」→ 左の「Pages」を開きます。
+6. 「Build and deployment」の Source を「Deploy from a branch」、Branch を `main` と `/ (root)` にして「Save」を押します。
+7. 1〜2分待つと、同じページに `https://ユーザー名.github.io/kakeibo/` というURLが出ます。
+
+## 2. iPhoneのホーム画面に追加する
+
+1. iPhoneの **Safari** で、上のURLを開きます。
+2. 下の共有ボタン（四角から矢印）を押し、「ホーム画面に追加」を選びます。
+3. 「Webアプリとして開く」がある場合はオンのままにして、「追加」を押します。
+4. ホーム画面の「家計簿」アイコンから開いて使います。
+
+注意：Safariのタブで開いたときのデータと、ホーム画面のアプリのデータは別々です。入力はホーム画面のアプリから行ってください。
+
+## 3. バックアップ
+
+ホーム画面のアプリを削除すると、中の記録も消えます。ふだんのバックアップは、5章のGoogleドライブの自動バックアップを使ってください。
+
+ファイルへの書き出しは予備です。Googleドライブを使わないときや、機種変更のときに使えます。
+
+- **書き出す：** 設定 →「ファイルに書き出す」→ パスワードを2回入力 → 共有メニューで保存先を選ぶ。
+- **戻す：** 設定 →「ファイルから戻す」→ 保存したファイルを選ぶ → パスワードを入力 → 確認して置き換え。
+
+最後のバックアップ（ドライブかファイルの新しいほう）から14日以上あくと、入力画面にお知らせが出ます。Googleドライブの毎日のバックアップが動いていれば、お知らせは出ません。
+
+## 5. Daily backup to Google Drive (Googleドライブへの毎日の自動バックアップ)
+
+Once a day, the first time you open the app, it encrypts a backup and saves it to a folder called 「家計簿バックアップ」 in your Google Drive. It keeps the last backup of each of the most recent 7 days, plus the last backup of each month for 12 months (at most 18 files), and deletes older ones. You can change these numbers with `KEEP_DAILY` and `KEEP_MONTHLY` at the top of `js/drive.js`.
+
+### How it works, and its limits
+
+- **Not in the background:** iPhone doesn't let home-screen web apps run while they're closed, so the backup happens when you open the app. Open it once a day and you get one backup a day.
+- **Encrypted before upload:** the file is the same format as the manual backup (AES-256). Google can't read it, and you need your backup password to restore it.
+- **The app only sees its own files:** it asks for the `drive.file` permission only, so it can see and delete only the files it created, not the rest of your Drive.
+- **Sign-in:** the app uses Google's redirect sign-in (no pop-up), because pop-ups often fail to come back to an iPhone home-screen app. Google gives the app a token that lasts 1 hour, so on most days the app briefly shows a Google page on first open and comes straight back. If Google wants you to sign in again, the app doesn't force it. It shows 「つなぎ直す」 (reconnect) on the home screen instead.
+- **Password:** you type it once when you connect. The password itself is not saved. The app saves a locked key on the phone that it can use to encrypt, but nobody can copy it out. Anyone who can open the app on your unlocked phone can already see your records, so this adds little risk, and the files on Drive stay unreadable without the password. If you forget the password, the Drive backups can't be opened. 「接続を解除」 (disconnect) deletes the key from the phone.
+- **Empty data is never uploaded:** with 0 records (for example on a new phone), nothing is uploaded, so an empty backup never becomes the newest one.
+
+### Setup (about 10 minutes, once)
+
+Do this before you upload the app to GitHub. Your GitHub Pages address will be `https://YOUR-GITHUB-NAME.github.io/kakeibo/`.
+
+1. Open https://console.cloud.google.com and sign in with the Google account whose Drive you want to use.
+2. Create a project (top bar → project picker → **New project**), for example named `kakeibo`.
+3. **APIs & Services → Library**, search for **Google Drive API**, and press **Enable**.
+4. Open **Google Auth Platform** (on older screens: **APIs & Services → OAuth consent screen**) and press **Get started**:
+   - App name: `家計簿`. User support email: your address.
+   - Audience: **External**. Contact email: your address. Agree and **Create**.
+5. **Audience → Test users → Add users**, and add your own Gmail address. Leave the publishing status as **Testing**.
+6. **Data access → Add or remove scopes**, tick `.../auth/drive.file`, and save.
+7. **Clients → Create client**:
+   - Application type: **Web application**. Name: `kakeibo web`.
+   - **Authorized JavaScript origins:** `https://YOUR-GITHUB-NAME.github.io`
+   - **Authorized redirect URIs:** `https://YOUR-GITHUB-NAME.github.io/kakeibo/` (exactly like this, with `/kakeibo/` and the slash at the end)
+   - Press **Create** and copy the **Client ID** (it ends with `.apps.googleusercontent.com`).
+   214373406606-qp76rsul0v5j6bm6qim3f3t4q012ch4t.apps.googleusercontent.com
+   - Ignore the client secret. The app doesn't use it, and it must never go in the repository.
+8. Open `js/config.js` and paste the Client ID between the quotes:
+   `export const GOOGLE_CLIENT_ID = '1234...apps.googleusercontent.com';`
+   The Client ID isn't secret (anyone can see it on the page), so it's fine in a public repository.
+9. Upload the app to GitHub as in section 1, then add it to the home screen as in section 2.
+10. Open the app from the home screen → 設定 → **Googleドライブにつなぐ** → choose a backup password → sign in to Google → allow access. Because the app is in Testing, Google shows a "Google hasn't verified this app" screen: press **Continue**. You come back to the app, and the first backup is saved.
+
+If you add the Client ID after the app is already on your home screen, also raise `CACHE_VERSION` in `sw.js` (see section 4), or the phone keeps using the old empty setting.
+
+### File size
+
+Measured with 10 records a day: about 75 KB per month of records, 0.9 MB after 1 year and 2.7 MB after 3 years per backup file. With at most 18 files kept, that is about 50 MB on Drive after 3 years, out of Google's free 15 GB.
+
+### iPhone notes
+
+- The first sign-in has to happen inside the home-screen app. Its Google login is separate from Safari's.
+- Google's page usually opens inside the app and comes back by itself. If you end up in Safari instead, close Safari, open the app from the home screen, and press 「つなぎ直す」.
+- While the app is in **Testing**, Google may ask you to sign in again after about 7 days. If that gets annoying, go to **Google Auth Platform → Audience** and press **Publish app**. `drive.file` is on Google's non-sensitive list, so you shouldn't need a Google review, but check what the Console shows.
+- Restoring: 設定 → **ドライブから戻す** opens the newest backup on Drive and asks for its password. On a new phone, connect first (this uploads nothing while you have 0 records), then restore.
+
+## 4. アプリを更新するとき
+
+ファイルを直してGitHubにアップロードし直すときは、次の2か所の数字を上げてください。上げないと、iPhoneに古い版が残ります。
+
+- `sw.js` の `CACHE_VERSION`（例：`kakeibo-v1.5.0` → `kakeibo-v1.5.1`）
+- `js/app.js` の `APP_VERSION`
+
+アプリを開くと「新しいバージョンがあります」と出るので、「更新する」を押すと切り替わります。
+
+## パソコンで試す
+
+```
+npm start
+```
+
+ブラウザで http://localhost:8080 を開きます（Node.jsが必要です）。テストは `npm test` で動きます（本物のGoogleにはつなぎません）。
+
+## ファイル構成
+
+```
+index.html        画面
+style.css         見た目（ダークモード対応）
+manifest.json     ホーム画面用の設定
+sw.js             オフライン用（アプリ本体だけをキャッシュ）
+js/app.js         画面の動き
+js/db.js          IndexedDBへの保存
+js/crypto.js      バックアップの暗号化
+js/drive.js       Googleドライブへの自動バックアップ
+js/config.js      GoogleのクライアントID（自分で入れる）
+js/logic.js       集計・予算などの計算
+js/report.js      月のCSV
+js/categories.js  カテゴリのアイコンと色
+js/preset.js      おすすめ予算ボタン用（空のときボタンは出ません。自分の金額は書かないでください）
+js/hot.js         プレビュー画面用（iPhoneでは何もしません）
+icons/            アイコン
+fonts/            書体（Zen Kaku Gothic New と Inter、どちらもSIL Open Font License）
+STYLE.md          スタイルガイド
+tests/            テスト
+```
+
+## 今後の候補
+
+- Supabaseでのクラウド同期（ログインと行ごとのアクセス制限つき）
+- CSVの書き出し

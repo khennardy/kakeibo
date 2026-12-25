@@ -1,0 +1,359 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self' https://www.googleapis.com https://oauth2.googleapis.com; manifest-src 'self'; worker-src 'self'; object-src 'none'; base-uri 'self'; form-action 'none'">
+  <meta name="referrer" content="no-referrer">
+  <meta name="theme-color" content="#06222e">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="家計簿">
+  <meta name="format-detection" content="telephone=no">
+  <title>家計簿</title>
+  <link rel="manifest" href="manifest.json">
+  <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+  <link rel="icon" href="icons/icon-192.png">
+  <link rel="preload" href="fonts/inter-latin-var.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="style.css">
+  <script type="module" src="js/app.js"></script>
+</head>
+<body>
+  <main>
+    <!-- ホーム（今月のまとめと入力） -->
+    <section id="view-home" class="view active" aria-label="ホーム">
+      <header class="hero">
+        <div class="hero-in">
+          <p class="hero-label"><span id="hero-month"></span>の残り</p>
+          <p id="hero-balance" class="hero-balance">¥0</p>
+          <div class="hero-row">
+            <div class="hero-stat">
+              <span class="dot dot-in"></span>
+              <span class="hero-k">収入</span>
+              <strong id="hero-income">¥0</strong>
+            </div>
+            <div class="hero-stat">
+              <span class="dot dot-out"></span>
+              <span class="hero-k">支出</span>
+              <strong id="hero-expense">¥0</strong>
+            </div>
+          </div>
+          <div class="meter" aria-hidden="true"><span id="hero-meter"></span></div>
+          <p id="hero-note" class="hero-note"></p>
+        </div>
+      </header>
+
+      <div class="pad">
+        <form id="entry-form" class="card sheet" autocomplete="off" novalidate>
+          <div class="sheet-head">
+            <h2 id="form-title">記録する</h2>
+            <button type="button" id="cancel-edit" class="link" hidden>やめる</button>
+          </div>
+
+          <div class="segmented" role="radiogroup" aria-label="種類">
+            <span class="seg-thumb" aria-hidden="true"></span>
+            <button type="button" role="radio" data-type="expense" aria-checked="true">支出</button>
+            <button type="button" role="radio" data-type="income" aria-checked="false">収入</button>
+          </div>
+
+          <label class="amount">
+            <span class="amount-yen">¥</span>
+            <input id="amount" name="amount" inputmode="numeric" pattern="[0-9]*" placeholder="0" enterkeyhint="done" aria-label="金額（円）">
+          </label>
+
+          <div id="category-grid" class="cat-grid" role="radiogroup" aria-label="カテゴリ"></div>
+
+          <div class="two">
+            <label class="field">
+              <span class="label">日付</span>
+              <input id="date" name="date" type="date" required>
+            </label>
+            <label class="field">
+              <span class="label">メモ</span>
+              <input id="memo" name="memo" maxlength="200" placeholder="任意">
+            </label>
+          </div>
+
+          <p id="form-error" class="error" role="alert"></p>
+
+          <button type="submit" id="save-btn" class="btn primary">保存する</button>
+          <button type="button" id="delete-entry" class="btn danger" hidden>この記録を削除</button>
+        </form>
+
+        <div id="drive-banner" class="banner" hidden>
+          <span>Googleドライブとの接続が切れました。</span>
+          <button type="button" class="link" data-drive-connect>つなぎ直す</button>
+        </div>
+
+        <div id="backup-banner" class="banner" hidden>
+          <span id="backup-banner-text"></span>
+          <button type="button" class="link" data-go="settings">バックアップする</button>
+        </div>
+
+        <button type="button" id="home-budget" class="card budget-mini" data-go="budget" hidden>
+          <span class="bm-head">
+            <span class="bm-title">今月の予算</span>
+            <span id="home-budget-left" class="bm-left"></span>
+          </span>
+          <span class="meter-light" aria-hidden="true"><span id="home-budget-meter"></span></span>
+          <span id="home-budget-note" class="bm-note"></span>
+        </button>
+
+        <div class="section-head">
+          <h2>最近の記録</h2>
+          <button type="button" class="link" data-go="history">すべて見る</button>
+        </div>
+        <ul id="recent-list" class="list card"></ul>
+      </div>
+    </section>
+
+    <!-- 履歴 -->
+    <section id="view-history" class="view" aria-label="履歴">
+      <header class="bar">
+        <h1>履歴</h1>
+        <div class="month-nav">
+          <button type="button" class="icon-btn" data-month="-1" aria-label="前の月"><svg viewBox="0 0 24 24" class="ico" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg></button>
+          <span class="month-label"></span>
+          <button type="button" class="icon-btn" data-month="1" aria-label="次の月"><svg viewBox="0 0 24 24" class="ico" aria-hidden="true"><path d="M9 5l7 7-7 7"/></svg></button>
+        </div>
+      </header>
+      <div class="pad">
+        <div class="strip card">
+          <div><span>収入</span><strong id="hist-income" class="pos"></strong></div>
+          <div><span>支出</span><strong id="hist-expense"></strong></div>
+          <div><span>収支</span><strong id="hist-balance"></strong></div>
+        </div>
+        <div id="history-list"></div>
+      </div>
+    </section>
+
+    <!-- 予算 -->
+    <section id="view-budget" class="view" aria-label="予算">
+      <header class="bar">
+        <h1>予算</h1>
+        <div class="month-nav">
+          <button type="button" class="icon-btn" data-month="-1" aria-label="前の月"><svg viewBox="0 0 24 24" class="ico" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg></button>
+          <span class="month-label"></span>
+          <button type="button" class="icon-btn" data-month="1" aria-label="次の月"><svg viewBox="0 0 24 24" class="ico" aria-hidden="true"><path d="M9 5l7 7-7 7"/></svg></button>
+        </div>
+      </header>
+      <div class="pad">
+        <div id="budget-empty" class="card budget-empty" hidden>
+          <h2>カテゴリごとに上限を決めましょう</h2>
+          <p class="muted">食費は月5万円まで、のように決めておくと、あといくら使えるかがすぐにわかります。</p>
+          <button type="button" class="btn primary" data-preset>おすすめ予算を入れる</button>
+          <p class="preset-note muted small" data-preset-note></p>
+          <button type="button" class="btn ghost" data-budget-edit>自分で決める</button>
+        </div>
+
+        <div id="budget-overview" class="card budget-hero">
+          <div class="ring-wrap">
+            <svg id="budget-ring" viewBox="0 0 120 120" role="img" aria-label="予算の使用状況"></svg>
+            <div class="ring-center">
+              <span>使った割合</span>
+              <strong id="budget-pct">0<span class="ring-pct">%</span></strong>
+              <span id="budget-left">残り ¥0</span>
+            </div>
+          </div>
+          <div class="sum-pair">
+            <div><span>予算</span><strong id="budget-total">¥0</strong></div>
+            <div><span>使った金額</span><strong id="budget-spent">¥0</strong></div>
+          </div>
+          <p id="budget-perday" class="perday"></p>
+        </div>
+
+        <div class="section-head" id="budget-list-head">
+          <h2>カテゴリ別</h2>
+          <button type="button" class="link" data-budget-edit>編集</button>
+        </div>
+        <ul id="budget-list" class="list card"></ul>
+
+        <div id="unbudgeted-wrap" hidden>
+          <h2>予算を決めていない支出</h2>
+          <ul id="unbudgeted-list" class="list card"></ul>
+        </div>
+
+        <button type="button" id="preset-again" class="btn ghost preset-again" data-preset hidden>おすすめ予算を入れ直す</button>
+
+        <form id="budget-form" class="card budget-form" autocomplete="off" hidden>
+          <div class="sheet-head">
+            <h2>毎月の予算</h2>
+            <button type="button" id="budget-cancel" class="link">やめる</button>
+          </div>
+          <p class="muted small">空欄のカテゴリは予算なしになります。予算は毎月同じ金額です。</p>
+          <button type="button" id="preset-fill" class="link preset-fill">おすすめの金額を入れる</button>
+          <ul id="budget-inputs" class="list"></ul>
+          <p class="budget-sum">合計 <strong id="budget-form-total">¥0</strong></p>
+          <button type="submit" class="btn primary">保存する</button>
+        </form>
+      </div>
+    </section>
+
+    <!-- 集計 -->
+    <section id="view-summary" class="view" aria-label="集計">
+      <header class="bar">
+        <h1>集計</h1>
+        <div class="month-nav">
+          <button type="button" class="icon-btn" data-month="-1" aria-label="前の月"><svg viewBox="0 0 24 24" class="ico" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg></button>
+          <span class="month-label"></span>
+          <button type="button" class="icon-btn" data-month="1" aria-label="次の月"><svg viewBox="0 0 24 24" class="ico" aria-hidden="true"><path d="M9 5l7 7-7 7"/></svg></button>
+        </div>
+      </header>
+      <div class="pad">
+        <div class="card donut-card">
+          <div class="donut-wrap">
+            <svg id="donut" viewBox="0 0 120 120" role="img" aria-label="支出の内訳"></svg>
+            <div class="donut-center">
+              <span>支出</span>
+              <strong id="sum-expense">¥0</strong>
+            </div>
+          </div>
+          <div class="sum-pair">
+            <div><span>収入</span><strong id="sum-income" class="pos">¥0</strong></div>
+            <div><span>収支</span><strong id="sum-balance">¥0</strong></div>
+          </div>
+        </div>
+
+        <h2>カテゴリ別の支出</h2>
+        <ul id="expense-breakdown" class="list card"></ul>
+
+        <h2>日ごとの支出</h2>
+        <div class="card chart-card">
+          <div id="daily-chart" class="bars daily"></div>
+          <div id="daily-axis" class="axis"></div>
+          <p id="daily-note" class="muted small"></p>
+        </div>
+
+        <h2>半年の推移</h2>
+        <div class="card chart-card">
+          <div id="trend-chart" class="bars trend"></div>
+          <div class="legend"><span><i class="dot dot-in"></i>収入</span><span><i class="dot dot-out"></i>支出</span></div>
+        </div>
+
+        <h2>収入の内訳</h2>
+        <ul id="income-breakdown" class="list card"></ul>
+
+        <h2>この月を書き出す</h2>
+        <div class="export-row">
+          <button type="button" id="csv-btn" class="btn ghost">CSVで書き出す</button>
+          <button type="button" id="pdf-btn" class="btn ghost">PDFにする</button>
+        </div>
+        <p class="muted small note">CSVは明細と集計（カテゴリ別・予算との比較）を1つのファイルにまとめます。Excelでもそのまま開けます。PDFは印刷の画面が開くので、iPhoneでは共有ボタンから「ファイルに保存」、パソコンでは「PDFとして保存」を選んでください。</p>
+      </div>
+    </section>
+
+    <!-- 設定 -->
+    <section id="view-settings" class="view" aria-label="設定">
+      <header class="bar"><h1>設定</h1></header>
+      <div class="pad">
+        <h2>ファイルでバックアップ</h2>
+        <div class="card group">
+          <div class="group-row">
+            <span>最後に書き出した日</span>
+            <strong id="last-backup">まだありません</strong>
+          </div>
+          <button type="button" id="export-btn" class="group-row action">ファイルに書き出す</button>
+          <button type="button" id="import-btn" class="group-row action">ファイルから戻す</button>
+          <input type="file" id="import-file" accept=".json,application/json" hidden>
+        </div>
+        <p class="muted small note">記録はこのiPhoneの中だけに保存されています。アプリを削除すると記録も消えます。毎日のバックアップは下のGoogleドライブで自動にできます。ファイルへの書き出しは、Googleドライブを使わないときや機種変更のときの予備です。</p>
+        <p class="muted small note" id="storage-status"></p>
+
+        <h2>Googleドライブ</h2>
+        <div class="card group" id="drive-card">
+          <div class="group-row">
+            <span>状態</span>
+            <strong id="drive-state">つないでいません</strong>
+          </div>
+          <div class="group-row" id="drive-last-row" hidden>
+            <span>最後のドライブバックアップ</span>
+            <strong id="drive-last">まだありません</strong>
+          </div>
+          <label class="group-row switch-row" id="drive-auto-row" hidden>
+            <span>毎日自動でバックアップ</span>
+            <input type="checkbox" id="drive-auto" class="switch" role="switch">
+          </label>
+          <button type="button" id="drive-connect" class="group-row action" data-drive-connect>Googleドライブにつなぐ</button>
+          <button type="button" id="drive-now" class="group-row action" hidden>今すぐバックアップ</button>
+          <button type="button" id="drive-restore" class="group-row action" hidden>ドライブから戻す</button>
+          <button type="button" id="drive-disconnect" class="group-row action danger-row" hidden>接続を解除</button>
+        </div>
+        <p class="muted small note" id="drive-note">その日はじめてアプリを開いたときに、暗号化したバックアップをGoogleドライブの「家計簿バックアップ」フォルダに保存します。Googleにも中身は読めません。このアプリが作ったファイル以外は見えません。直近7日分と、各月の最後の1つを12か月分残し、それより古いものは自動で消します。</p>
+
+        <h2>カテゴリ</h2>
+        <div class="card group">
+          <div class="group-pad">
+            <div class="segmented" role="radiogroup" aria-label="カテゴリの種類">
+              <span class="seg-thumb" aria-hidden="true"></span>
+              <button type="button" role="radio" data-cat-type="expense" aria-checked="true">支出</button>
+              <button type="button" role="radio" data-cat-type="income" aria-checked="false">収入</button>
+            </div>
+          </div>
+          <ul id="category-list" class="list"></ul>
+          <form id="category-form" class="group-pad inline-form" autocomplete="off">
+            <input id="new-category" maxlength="40" placeholder="新しいカテゴリ" aria-label="新しいカテゴリ">
+            <button type="submit" class="btn small-btn">追加</button>
+          </form>
+        </div>
+
+        <p class="muted small center">家計簿 v<span id="app-version"></span> ・ データは外部に送信されません</p>
+      </div>
+    </section>
+  </main>
+
+  <nav class="tabbar" aria-label="メニュー">
+    <span class="tab-thumb" aria-hidden="true"></span>
+    <button type="button" data-view="home" class="active" aria-current="page">
+      <svg viewBox="0 0 24 24" class="ico" aria-hidden="true"><path d="M3 11l9-7 9 7"/><path d="M5 9.5V20h14V9.5"/></svg>ホーム
+    </button>
+    <button type="button" data-view="history">
+      <svg viewBox="0 0 24 24" class="ico" aria-hidden="true"><path d="M8 6h12"/><path d="M8 12h12"/><path d="M8 18h12"/><path d="M4 6h.5"/><path d="M4 12h.5"/><path d="M4 18h.5"/></svg>履歴
+    </button>
+    <button type="button" data-view="budget">
+      <svg viewBox="0 0 24 24" class="ico" aria-hidden="true"><path d="M12 3a9 9 0 1 0 9 9"/><path d="M12 7.5a4.5 4.5 0 1 0 4.5 4.5"/><path d="M12 12l7-7"/><path d="M16 4.5h3.5V8"/></svg>予算
+    </button>
+    <button type="button" data-view="summary">
+      <svg viewBox="0 0 24 24" class="ico" aria-hidden="true"><path d="M12 3a9 9 0 1 0 9 9h-9Z"/><path d="M15 3.5A9 9 0 0 1 20.5 9H15Z"/></svg>集計
+    </button>
+    <button type="button" data-view="settings">
+      <svg viewBox="0 0 24 24" class="ico" aria-hidden="true"><path d="M4 7h10"/><path d="M18 7h2"/><path d="M4 17h4"/><path d="M12 17h8"/><path d="M16 5v4"/><path d="M10 15v4"/></svg>設定
+    </button>
+  </nav>
+
+  <dialog id="pass-dialog">
+    <form id="pass-form" autocomplete="off">
+      <h3 id="pass-title"></h3>
+      <p id="pass-desc" class="muted small"></p>
+      <label class="field">
+        <span class="label">パスワード</span>
+        <input id="pass1" type="password" autocomplete="new-password" minlength="8">
+      </label>
+      <label class="field" id="pass2-wrap">
+        <span class="label">もう一度入力</span>
+        <input id="pass2" type="password" autocomplete="new-password" minlength="8">
+      </label>
+      <p id="pass-error" class="error" role="alert"></p>
+      <div class="dlg-actions">
+        <button type="button" id="pass-cancel" class="btn ghost">やめる</button>
+        <button type="submit" id="pass-ok" class="btn primary">OK</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="confirm-dialog">
+    <form id="confirm-form">
+      <h3 id="confirm-title"></h3>
+      <p id="confirm-msg" class="muted"></p>
+      <div class="dlg-actions">
+        <button type="button" id="confirm-cancel" class="btn ghost">やめる</button>
+        <button type="submit" id="confirm-ok" class="btn primary">OK</button>
+      </div>
+    </form>
+  </dialog>
+
+  <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+  <section id="print-report" class="print-report" aria-hidden="true"></section>
+  <script type="module" src="js/hot.js"></script>
+</body>
+</html>
