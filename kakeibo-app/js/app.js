@@ -18,7 +18,7 @@ import {
   findOrCreateFolder, uploadBackup, listBackups, pruneBackups, downloadBackup, revokeToken, DriveAuthError,
 } from './drive.js';
 
-export const APP_VERSION = '1.9.0';
+export const APP_VERSION = '1.9.1';
 const BACKUP_REMIND_DAYS = 14;
 const VIEWS = ['home', 'history', 'budget', 'summary', 'settings'];
 
@@ -132,6 +132,18 @@ function bucketNodes(plan) {
 
 const signed = (n) => `${n > 0 ? '+' : n < 0 ? '−' : ''}${formatYen(Math.abs(n))}`;
 const amountText = (e) => `${e.type === 'income' ? '+' : '−'}${formatYen(e.amount)}`;
+
+// 金額が枠からはみ出すときは、入るまで文字を小さくする
+function fitAmounts(els) {
+  for (const el of els) {
+    el.style.fontSize = '';
+    let size = parseFloat(window.getComputedStyle(el).fontSize) || 18;
+    while (el.scrollWidth > el.clientWidth && size > 11) {
+      size -= 1;
+      el.style.fontSize = `${size}px`;
+    }
+  }
+}
 
 // ---------- 画面切り替え ----------
 function showView(name) {
@@ -367,9 +379,11 @@ function renderHome() {
   $('#hero-label').replaceChildren(h('span', { id: 'hero-month', text: monthLabel(month).replace(/^\d+年/, '') }), plan.hasBudgets ? 'の目標予算の残り' : 'に使えるお金の残り');
   setMoney($('#hero-balance'), v.left < 0 ? `−${formatYen(-v.left)}` : formatYen(v.left));
   $('#hero-income').textContent = formatYen(inc.amount);
-  $('#hero-income-k').textContent = inc.estimated ? '収入（見込み）' : '収入';
+  $('#hero-income-k').textContent = '収入';
+  $('#hero-income-k').title = inc.estimated ? '今月の収入をまだ記録していないので、月収を見込みとして出しています' : '';
   $('#hero-fixed').textContent = formatYen(plan.fixed.total);
   $('#hero-expense').textContent = formatYen(v.spent);
+  fitAmounts($$('.hero-stat strong'));
   const meter = $('#hero-meter');
   const note = $('#hero-note');
   if (v.limit > 0) {
