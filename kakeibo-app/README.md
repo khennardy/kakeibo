@@ -116,7 +116,7 @@ Measured with 10 records a day: about 75 KB per month of records, 0.9 MB after 1
 
 ファイルを直してGitHubにアップロードし直すときは、次の2か所の数字を上げてください。上げないと、iPhoneに古い版が残ります。
 
-- `sw.js` の `CACHE_VERSION`（例：`kakeibo-v1.9.1` → `kakeibo-v1.9.2`）
+- `sw.js` の `CACHE_VERSION`（例：`kakeibo-v1.9.2` → `kakeibo-v1.9.3`）
 - `js/app.js` の `APP_VERSION`
 
 アプリを開くと「新しいバージョンがあります」と出るので、「更新する」を押すと切り替わります。

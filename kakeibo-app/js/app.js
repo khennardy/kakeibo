@@ -18,7 +18,7 @@ import {
   findOrCreateFolder, uploadBackup, listBackups, pruneBackups, downloadBackup, revokeToken, DriveAuthError,
 } from './drive.js';
 
-export const APP_VERSION = '1.9.1';
+export const APP_VERSION = '1.9.2';
 const BACKUP_REMIND_DAYS = 14;
 const VIEWS = ['home', 'history', 'budget', 'summary', 'settings'];
 
@@ -1777,6 +1777,30 @@ function bind() {
 }
 
 // 新しい版を確かめて、あればすぐ切り替える（記録や設定はIndexedDBにあるので消えない）
+// 公開されている app.js の版の番号（キャッシュを使わずに取りに行く）
+async function latestVersion() {
+  try {
+    const res = await fetch(`js/app.js?v=${Date.now()}`, { cache: 'no-store' });
+    if (!res.ok) return null;
+    const m = (await res.text()).match(/APP_VERSION = '([0-9.]+)'/);
+    return m ? m[1] : null;
+  } catch {
+    return null;
+  }
+}
+
+// 古い版のファイルを消して、読み込み直す（記録や設定はIndexedDBにあるので消えない）
+async function forceUpdate() {
+  try {
+    const keys = await caches.keys();
+    await Promise.all(keys.filter((k) => k.startsWith('kakeibo-')).map((k) => caches.delete(k)));
+    const reg = await navigator.serviceWorker.getRegistration();
+    if (reg) await reg.unregister();
+  } finally {
+    location.reload();
+  }
+}
+
 async function checkForUpdate() {
   const btn = $('#update-btn');
   if (!('serviceWorker' in navigator) || !navigator.serviceWorker.getRegistration) {
@@ -1802,7 +1826,13 @@ async function checkForUpdate() {
       toast('新しい版に切り替えています…');
       worker.postMessage('skipWaiting');
     } else {
-      toast(`最新の版です（v${APP_VERSION}）`);
+      // 念のため、公開されている版の番号をキャッシュを通さずに見る
+      const latest = await latestVersion();
+      if (latest && latest !== APP_VERSION) {
+        toast(`新しい版（v${latest}）があります`, { label: '切り替える', run: forceUpdate });
+      } else {
+        toast(`最新の版です（v${APP_VERSION}）`);
+      }
     }
   } catch {
     toast('確認できませんでした。インターネットにつながっているか確かめてください');
@@ -1816,7 +1846,7 @@ function registerServiceWorker() {
   if (!('serviceWorker' in navigator)) return;
   // 初回インストールでは再読み込みしない（更新のときだけ）
   const hadController = Boolean(navigator.serviceWorker.controller);
-  navigator.serviceWorker.register('sw.js').then((reg) => {
+  navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then((reg) => {
     reg.addEventListener('updatefound', () => {
       const w = reg.installing;
       if (!w) return;

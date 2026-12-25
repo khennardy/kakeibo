@@ -1,7 +1,7 @@
 // オフラインでも開けるように、アプリ本体のファイルだけをキャッシュします。
 // 家計簿のデータ（IndexedDB）はここでは扱いません。
 // ファイルを変えて公開し直すときは、CACHE_VERSION の数字を上げてください。
-const CACHE_VERSION = 'kakeibo-v1.9.1';
+const CACHE_VERSION = 'kakeibo-v1.9.2';
 const ASSETS = [
   './',
   './index.html',
@@ -27,7 +27,8 @@ const ASSETS = [
 ];
 
 self.addEventListener('install', (event) => {
-  event.waitUntil(caches.open(CACHE_VERSION).then((c) => c.addAll(ASSETS)));
+  // ブラウザのキャッシュ（GitHub Pagesは最大10分）に残った古いファイルを入れないよう、必ずサーバーから取り直す
+  event.waitUntil(caches.open(CACHE_VERSION).then((c) => c.addAll(ASSETS.map((u) => new self.Request(u, { cache: 'reload' })))));
 });
 
 self.addEventListener('activate', (event) => {
