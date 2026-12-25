@@ -1,0 +1,10 @@
+{
+  "name": "kakeibo-app",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node tests/run-tests.mjs && node tests/drive-tests.mjs && node tests/setup-tests.mjs",
+    "start": "npx http-server -c-1 -p 8080 ."
+  }
+}
