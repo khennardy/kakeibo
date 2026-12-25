@@ -575,7 +575,7 @@ select:focus { outline: none; border-color: var(--pink); }
 .bk-sub.lv-warn { color: var(--warn); }
 .bk-sub.lv-over, .bk-sub.neg { color: var(--over); }
 h2 small { font-size: 12px; font-weight: 500; color: var(--muted); margin-left: 6px; }
-.fixed-row { width: 100%; text-align: left; background: none; border: 0; color: inherit; font: inherit; padding: 0; }
+.fixed-row { width: 100%; text-align: left; background: none; border: 0; color: inherit; font: inherit; }
 .tag.st-sub { background: color-mix(in srgb, var(--lavender) 22%, transparent); color: var(--lavender); }
 .tag.st-off { background: var(--sunken); color: var(--faint); }
 .binput .to-fixed { font-size: 12px; color: var(--muted); background: none; border: 0; padding: 2px 0; text-decoration: underline; justify-self: start; }
@@ -683,3 +683,25 @@ dialog { background: var(--surface); }
 /* はじめの設定 */
 .setup-hero { background: linear-gradient(135deg, #1b1830, #0f1d18); }
 .chip { border-radius: 999px; }
+
+/* 1.9.3：レシートの読み取り */
+.sheet-head { gap: 8px; }
+.sheet-head h2 { margin-right: auto; }
+.pill-btn {
+  display: inline-flex; align-items: center; gap: 6px; border: 0; border-radius: 999px;
+  background: var(--butter); color: var(--on-accent); font-weight: 700; font-size: 14px; padding: 8px 14px 8px 10px; min-height: 38px;
+}
+.pill-btn .ico { width: 18px; height: 18px; }
+.ai-key-row { padding-top: 8px; padding-bottom: 8px; }
+.ai-key-row input { min-height: 46px; }
+#receipt-dialog { width: min(94vw, 460px); max-height: 88vh; overflow: auto; }
+.rc-items { margin: 6px 0; }
+.rc-item { display: grid; grid-template-columns: auto minmax(0, 1fr) 7.5em; grid-template-areas: "chk name amt" "chk cat cat"; gap: 6px 8px; align-items: center; padding: 10px 2px; }
+.rc-items li + li .rc-item { box-shadow: inset 0 1px var(--line); }
+.rc-item input[type=checkbox] { grid-area: chk; width: 22px; height: 22px; min-height: 0; padding: 0; accent-color: var(--butter); }
+.rc-item .rc-name { grid-area: name; min-height: 42px; padding: 8px 10px; font-size: 15px; }
+.rc-item .rc-amt { grid-area: amt; min-height: 42px; padding: 8px 10px; text-align: right; font-size: 15px; }
+.rc-item select { grid-area: cat; min-height: 40px; }
+.rc-item.off { opacity: .45; }
+.rc-total { font-weight: 700; margin: 8px 2px; }
+.rc-total.warn { color: var(--warn); }

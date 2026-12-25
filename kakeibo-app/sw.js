@@ -1,7 +1,7 @@
 // オフラインでも開けるように、アプリ本体のファイルだけをキャッシュします。
 // 家計簿のデータ（IndexedDB）はここでは扱いません。
 // ファイルを変えて公開し直すときは、CACHE_VERSION の数字を上げてください。
-const CACHE_VERSION = 'kakeibo-v1.9.2';
+const CACHE_VERSION = 'kakeibo-v1.9.3';
 const ASSETS = [
   './',
   './index.html',
@@ -18,6 +18,8 @@ const ASSETS = [
   './js/drive.js',
   './js/report.js',
   './js/recurring.js',
+  './js/pdf.js',
+  './js/receipt.js',
   './fonts/inter-latin-var.woff2',
   './fonts/zen-kaku-gothic-new-500.woff2',
   './fonts/zen-kaku-gothic-new-700.woff2',

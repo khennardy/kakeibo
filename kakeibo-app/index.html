@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self' https://www.googleapis.com https://oauth2.googleapis.com; manifest-src 'self'; worker-src 'self'; object-src 'none'; base-uri 'self'; form-action 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self' https://www.googleapis.com https://oauth2.googleapis.com https://api.anthropic.com; manifest-src 'self'; worker-src 'self'; object-src 'none'; base-uri 'self'; form-action 'none'">
   <meta name="referrer" content="no-referrer">
   <meta name="theme-color" content="#0b0b0d">
   <meta name="apple-mobile-web-app-capable" content="yes">
@@ -60,6 +60,10 @@
           <div class="sheet-head">
             <h2 id="form-title">記録する</h2>
             <button type="button" id="cancel-edit" class="link" hidden>やめる</button>
+            <button type="button" id="receipt-btn" class="pill-btn" hidden>
+              <svg viewBox="0 0 24 24" class="ico" aria-hidden="true"><path d="M4 8h3l2-3h6l2 3h3v11H4Z"/><path d="M12 10.5a3.5 3.5 0 1 0 0 7 3.5 3.5 0 0 0 0-7Z"/></svg>レシート
+            </button>
+            <input type="file" id="receipt-file" accept="image/*" capture="environment" hidden>
           </div>
 
           <div class="segmented" role="radiogroup" aria-label="種類">
@@ -265,7 +269,7 @@
           <button type="button" id="csv-btn" class="btn ghost">CSVで書き出す</button>
           <button type="button" id="pdf-btn" class="btn ghost">PDFにする</button>
         </div>
-        <p class="muted small note">CSVは明細と集計（カテゴリ別・予算との比較）を1つのファイルにまとめます。Excelでもそのまま開けます。PDFは印刷の画面が開くので、iPhoneでは共有ボタンから「ファイルに保存」、パソコンでは「PDFとして保存」を選んでください。</p>
+        <p class="muted small note">CSVは明細と集計（カテゴリ別・予算との比較）を1つのファイルにまとめます。Excelでもそのまま開けます。PDFは月のまとめ（合計・3つのお金・カテゴリ別・明細）を1つのファイルにします。iPhoneでは共有の画面から「ファイルに保存」などを選んでください。</p>
       </div>
     </section>
 
@@ -281,6 +285,17 @@
           <button type="button" id="setup-open" class="group-row action">設定し直す</button>
         </div>
         <p class="muted small note">設定し直しても、これまでの記録はそのまま残ります。</p>
+
+        <h2>レシートの読み取り（AI）</h2>
+        <div class="card group">
+          <div class="group-row"><span>Anthropic APIキー</span><strong id="ai-state">未設定</strong></div>
+          <div class="group-row ai-key-row">
+            <input id="ai-key" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="sk-ant-…" aria-label="Anthropic APIキー">
+          </div>
+          <button type="button" id="ai-save" class="group-row action">キーを保存する</button>
+          <button type="button" id="ai-clear" class="group-row action danger-row" hidden>キーを消す</button>
+        </div>
+        <p class="muted small note">キーを入れると、記録の画面に「レシート」ボタンが出ます。撮った写真は読み取りのためにAnthropic（Claude）に送られます。キーはこのiPhoneの中だけに保存され、バックアップには入りません。料金は自分のAPIの残高から、1枚あたり数円〜10円ほどです（目安）。</p>
 
         <h2>ファイルでバックアップ</h2>
         <div class="card group">
@@ -412,6 +427,27 @@
       <div class="dlg-actions">
         <button type="button" id="fd-cancel" class="btn ghost">やめる</button>
         <button type="submit" class="btn primary">保存する</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="receipt-dialog">
+    <form id="receipt-form" autocomplete="off">
+      <h3 id="receipt-title">レシートを読み取っています…</h3>
+      <p id="receipt-status" class="muted small">写真をAnthropic（Claude）に送っています。少しお待ちください。</p>
+      <div id="receipt-body" hidden>
+        <div class="fixed-grid">
+          <label class="field"><span class="label">お店</span><input id="rc-store" maxlength="40"></label>
+          <label class="field"><span class="label">日付</span><input id="rc-date" type="date"></label>
+        </div>
+        <ul id="rc-items" class="list rc-items"></ul>
+        <p id="rc-total" class="rc-total"></p>
+        <label class="check-row" for="rc-byitem"><input type="checkbox" id="rc-byitem" class="switch"><span><b>品目ごとに記録する</b><small>オフのときは、カテゴリごとに1件にまとめます。</small></span></label>
+      </div>
+      <p id="rc-error" class="error" role="alert"></p>
+      <div class="dlg-actions">
+        <button type="button" id="rc-cancel" class="btn ghost">やめる</button>
+        <button type="submit" id="rc-save" class="btn primary" disabled>記録する</button>
       </div>
     </form>
   </dialog>

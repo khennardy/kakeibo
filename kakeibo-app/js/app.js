@@ -3,12 +3,14 @@ import { encryptBackup, decryptBackup, createBackupKey, encryptBackupWithKey } f
 import {
   DEFAULT_CATEGORIES, formatYen, todayISO, monthOf, shiftMonth, monthLabel, dayLabel,
   parseAmount, summarize, groupByDate, validateBackupData, newId,
-  dailyExpense, monthlyTrend, recentEntries, cleanBudgets, budgetStatus, daysInMonth, applyPresetBudgets,
+  dailyExpense, monthlyTrend, recentEntries, cleanBudgets, daysInMonth, applyPresetBudgets,
 } from './logic.js';
 import { categoryBadge, categoryStyle, iconSvg } from './categories.js';
 import { PRESET_BUDGETS } from './preset.js';
 import { GOOGLE_CLIENT_ID } from './config.js';
 import { monthCsv, csvFileName } from './report.js';
+import { buildPdf, renderReportPages } from './pdf.js';
+import { imageToBase64, readReceipt, receiptEntries, ReceiptError } from './receipt.js';
 import {
   cleanProfile, cleanRecurring, generateRecurring, firstMonthFor, suggestBudgets, monthPlan,
   FIXED_SUGGESTIONS, SAVINGS_RATE, RULE_KINDS, toTargetBudgets, upsertRule,
@@ -18,7 +20,7 @@ import {
   findOrCreateFolder, uploadBackup, listBackups, pruneBackups, downloadBackup, revokeToken, DriveAuthError,
 } from './drive.js';
 
-export const APP_VERSION = '1.9.2';
+export const APP_VERSION = '1.9.3';
 const BACKUP_REMIND_DAYS = 14;
 const VIEWS = ['home', 'history', 'budget', 'summary', 'settings'];
 
@@ -986,6 +988,11 @@ async function saveFile(file) {
       return true;
     } catch (e) {
       if (e && e.name === 'AbortError') return false;
+      // 作るのに時間がかかると、iPhoneはもう一度タップしないと共有の画面を開かない
+      if (e && e.name === 'NotAllowedError') {
+        toast(`${file.name} ができました`, { label: '保存する', run: () => { navigator.share({ files: [file], title: file.name }).catch(() => {}); } });
+        return false;
+      }
     }
   }
   const url = URL.createObjectURL(file);
@@ -1003,58 +1010,67 @@ async function exportCsv() {
   if (await saveFile(file)) toast(`${monthLabel(state.month)}のCSVを書き出しました`);
 }
 
-// 印刷用の月のレポートを作って、印刷の画面を開く（PDFとして保存できる）
-function exportPdf() {
-  const month = state.month;
-  const s = summarize(state.entries, month);
-  const b = budgetStatus(state.entries, month, state.budgets);
-  const list = state.entries
-    .filter((e) => monthOf(e.date) === month)
-    .sort((x, y) => x.date.localeCompare(y.date) || (x.createdAt || 0) - (y.createdAt || 0));
-  const th = (t, n) => h('th', { class: n ? 'n' : null, text: t });
-  const td = (t, cls) => h('td', { class: cls || null, text: t });
-  const table = (head, rows) => h('table', {}, h('thead', {}, h('tr', {}, ...head)), h('tbody', {}, ...rows));
-  const limits = new Map(b.rows.map((r) => [r.category, r]));
-  const catRows = s.expenseByCategory.map((r) => {
-    const lim = limits.get(r.category);
-    const pct = s.expense ? `${Math.round((r.amount / s.expense) * 100)}%` : '';
-    return h('tr', {}, td(r.category), td(formatYen(r.amount), 'n'), td(pct, 'n'),
-      td(lim ? formatYen(lim.limit) : '—', 'n'),
-      td(lim ? (lim.left >= 0 ? formatYen(lim.left) : `${formatYen(-lim.left)} 超過`) : '—', `n${lim && lim.left < 0 ? ' over' : ''}`));
-  });
-  for (const r of b.rows) {
-    if (!s.expenseByCategory.some((x) => x.category === r.category)) {
-      catRows.push(h('tr', {}, td(r.category), td(formatYen(0), 'n'), td('0%', 'n'), td(formatYen(r.limit), 'n'), td(formatYen(r.left), 'n')));
-    }
-  }
-  const totals = [['収入', formatYen(s.income)], ['支出', formatYen(s.expense)], ['収支', signed(s.balance)]];
-  if (b.totalLimit) totals.push(['予算の残り', b.totalLeft >= 0 ? formatYen(b.totalLeft) : `${formatYen(-b.totalLeft)} 超過`]);
-  const report = $('#print-report');
-  report.replaceChildren(
-    h('h1', { text: `家計簿 ${monthLabel(month)}` }),
-    h('p', { class: 'pr-sub', text: `${new Date().toLocaleDateString('ja-JP')} 作成 ・ 記録 ${s.count}件` }),
-    h('div', { class: 'pr-totals' }, ...totals.map(([k, v]) => h('div', {}, h('span', { text: k }), h('strong', { text: v })))),
-    h('h2', { text: 'カテゴリ別の支出' }),
-    catRows.length
-      ? table([th('カテゴリ'), th('金額', 1), th('割合', 1), th('予算', 1), th('予算の残り', 1)], catRows)
-      : h('p', { text: 'この月の支出はありません。' }),
-    s.incomeByCategory.length ? h('h2', { text: '収入' }) : null,
-    s.incomeByCategory.length
-      ? table([th('カテゴリ'), th('金額', 1)], s.incomeByCategory.map((r) => h('tr', {}, td(r.category), td(formatYen(r.amount), 'n'))))
-      : null,
-    h('h2', { text: '明細' }),
-    list.length
-      ? table([th('日付'), th('カテゴリ'), th('種類'), th('金額', 1), th('メモ')], list.map((e) => h('tr', {},
-        td(dayLabel(e.date)), td(e.category), td(e.type === 'income' ? '収入' : '支出'), td(amountText(e), 'n'), td(e.memo || ''))))
-      : h('p', { text: 'この月の記録はありません。' }),
-    h('p', { class: 'pr-foot', text: '家計簿アプリで作成' }),
-  );
-  const done = () => { report.replaceChildren(); window.removeEventListener('afterprint', done); };
-  window.addEventListener('afterprint', done);
+// 月のレポートをPDFにする（印刷の画面は使わない。iPhoneのホーム画面のアプリでも動く）
+async function exportPdf() {
+  const btn = $('#pdf-btn');
+  btn.disabled = true;
   try {
-    window.print();
-  } catch {
-    toast('この画面では印刷を開けませんでした');
+    const month = state.month;
+    const s = summarize(state.entries, month);
+    const plan = planFor(month);
+    const v = plan.variable;
+    const list = state.entries
+      .filter((e) => monthOf(e.date) === month)
+      .sort((x, y) => x.date.localeCompare(y.date) || (x.createdAt || 0) - (y.createdAt || 0));
+    const rows = new Map(v.rows.map((r) => [r.category, r]));
+    const fixedCats = new Set(state.recurring.map((r) => r.category));
+    const catRows = [];
+    const over = [];
+    for (const r of s.expenseByCategory) {
+      const lim = rows.get(r.category);
+      const pct = s.expense ? `${Math.round((r.amount / s.expense) * 100)}%` : '';
+      if (lim && lim.left < 0) over.push(catRows.length);
+      catRows.push([r.category, formatYen(r.amount), pct,
+        lim ? formatYen(lim.limit) : fixedCats.has(r.category) ? '固定費' : '—',
+        lim ? (lim.left >= 0 ? formatYen(lim.left) : `${formatYen(-lim.left)} 超過`) : '—']);
+    }
+    for (const r of v.rows) {
+      if (!s.expenseByCategory.some((x) => x.category === r.category)) catRows.push([r.category, formatYen(0), '0%', formatYen(r.limit), formatYen(r.left)]);
+    }
+    const yen = (n) => (n < 0 ? `−${formatYen(-n)}` : formatYen(n));
+    const doc = {
+      title: `家計簿 ${monthLabel(month)}`,
+      sub: `${new Date().toLocaleDateString('ja-JP')} 作成 ・ 記録 ${s.count}件`,
+      totals: [['収入', formatYen(s.income)], ['支出', formatYen(s.expense)], ['収支', signed(s.balance)]],
+      sections: [
+        {
+          title: '3つのお金', head: ['', '金額', '収入に対する割合'], align: ['l', 'r', 'r'], widths: [3, 2, 2],
+          rows: plan.income.amount > 0 || plan.fixed.total ? [
+            ['固定費（手が出せない）', formatYen(plan.fixed.total), pctOf(plan.fixed.total, plan.income.amount)],
+            ['目標予算（おさえる）', plan.hasBudgets ? formatYen(v.fullLimit) : '—', plan.hasBudgets ? pctOf(v.fullLimit, plan.income.amount) : ''],
+            ['目標予算で使った', formatYen(v.spent), ''],
+            ['貯金（残す）', plan.hasBudgets && plan.income.amount > 0 ? yen(plan.savingsNow) : '—', plan.hasBudgets ? pctOf(plan.savingsNow, plan.income.amount) : ''],
+          ] : [],
+          empty: '月収か収入を入れると表示します。',
+        },
+        { title: 'カテゴリ別の支出', head: ['カテゴリ', '金額', '割合', '目標予算', '残り'], align: ['l', 'r', 'r', 'r', 'r'], widths: [3, 2, 1.2, 2, 2.2], rows: catRows, over, empty: 'この月の支出はありません。' },
+        ...(s.incomeByCategory.length ? [{ title: '収入', head: ['カテゴリ', '金額'], align: ['l', 'r'], widths: [3, 2], rows: s.incomeByCategory.map((r) => [r.category, formatYen(r.amount)]) }] : []),
+        {
+          title: '明細', head: ['日付', 'カテゴリ', '種類', '金額', 'メモ'], align: ['l', 'l', 'l', 'r', 'l'], widths: [1.6, 2, 1, 1.8, 3.6],
+          rows: list.map((e) => [dayLabel(e.date), e.category, e.type === 'income' ? '収入' : e.recurringId ? '固定費' : '支出', amountText(e), e.memo || '']),
+          empty: 'この月の記録はありません。',
+        },
+      ],
+      foot: '家計簿アプリで作成（データはこの端末の中だけで作りました）',
+    };
+    if (document.fonts && document.fonts.ready) await document.fonts.ready;
+    const pdf = buildPdf(renderReportPages(doc));
+    const file = new File([pdf], `kakeibo-${month}.pdf`, { type: 'application/pdf' });
+    if (await saveFile(file)) toast(`${monthLabel(month)}のPDFを作りました`);
+  } catch (e) {
+    toast(`PDFを作れませんでした：${e.message || e}`);
+  } finally {
+    btn.disabled = false;
   }
 }
 
@@ -1170,6 +1186,123 @@ async function renderStorageStatus() {
       ? 'このブラウザはデータを消さずに残す設定になっています。'
       : 'ホーム画面に追加して使うと、データが消されにくくなります。';
   } catch { el.textContent = ''; }
+}
+
+// ---------- レシートの読み取り（AI） ----------
+const AI_KEY = 'aiKey';
+const ai = { key: '', items: [] };
+
+async function loadAiKey() {
+  try { ai.key = (await db.getMeta(AI_KEY)) || ''; } catch { ai.key = ''; }
+  renderAi();
+}
+
+function renderAi() {
+  const on = Boolean(ai.key);
+  $('#receipt-btn').hidden = !on;
+  $('#ai-state').textContent = on ? `設定ずみ（…${ai.key.slice(-4)}）` : '未設定';
+  $('#ai-clear').hidden = !on;
+  $('#ai-key').value = '';
+  $('#ai-key').placeholder = on ? '新しいキーに変えるときだけ入れる' : 'sk-ant-…';
+}
+
+async function saveAiKey() {
+  const key = $('#ai-key').value.trim();
+  if (!/^sk-ant-[A-Za-z0-9_-]{20,}$/.test(key)) { toast('Anthropic APIキー（sk-ant- で始まるもの）を入れてください'); return; }
+  await db.setMeta(AI_KEY, key);
+  ai.key = key;
+  renderAi();
+  toast('キーを保存しました。記録の画面に「レシート」ボタンが出ます');
+}
+
+async function clearAiKey() {
+  const ok = await confirmDialog({ title: 'APIキーを消しますか？', message: 'レシートの読み取りが使えなくなります。記録はそのまま残ります。', ok: '消す', danger: true });
+  if (!ok) return;
+  await db.setMeta(AI_KEY, '');
+  ai.key = '';
+  renderAi();
+  toast('キーを消しました');
+}
+
+function receiptTotalText() {
+  const sum = ai.items.filter((it) => it.on).reduce((a, it) => a + it.amount, 0);
+  const el = $('#rc-total');
+  const diff = ai.total && sum !== ai.total;
+  el.textContent = `記録する合計 ${formatYen(sum)}${ai.total ? `（レシートの合計 ${formatYen(ai.total)}）` : ''}${diff ? '・合わないので確かめてください' : ''}`;
+  el.classList.toggle('warn', Boolean(diff));
+  $('#rc-save').disabled = sum <= 0;
+}
+
+function renderReceiptItems() {
+  const cats = state.categories.expense;
+  $('#rc-items').replaceChildren(...ai.items.map((it, i) => {
+    const chk = h('input', { type: 'checkbox', 'aria-label': `${it.name || '品目'}を記録する` });
+    chk.checked = it.on;
+    const name = h('input', { class: 'rc-name', maxlength: '60', 'aria-label': '品目' });
+    name.value = it.name;
+    const amt = h('input', { class: 'rc-amt', inputmode: 'numeric', 'aria-label': '金額（円）' });
+    amt.value = String(it.amount);
+    const sel = h('select', { 'aria-label': 'カテゴリ' }, ...cats.map((c) => h('option', { value: c, text: c })));
+    sel.value = cats.includes(it.category) ? it.category : cats[cats.length - 1];
+    const row = h('div', { class: `rc-item${it.on ? '' : ' off'}` }, chk, name, amt, sel);
+    chk.addEventListener('change', () => { ai.items[i].on = chk.checked; row.classList.toggle('off', !chk.checked); receiptTotalText(); });
+    name.addEventListener('input', () => { ai.items[i].name = name.value.trim(); });
+    amt.addEventListener('input', () => { const n = parseAmount(amt.value); ai.items[i].amount = n == null ? 0 : n; receiptTotalText(); });
+    sel.addEventListener('change', () => { ai.items[i].category = sel.value; });
+    return h('li', {}, row);
+  }));
+  receiptTotalText();
+}
+
+async function onReceiptPicked() {
+  const file = $('#receipt-file').files[0];
+  $('#receipt-file').value = '';
+  if (!file || !ai.key) return;
+  const dlg = $('#receipt-dialog');
+  $('#receipt-title').textContent = 'レシートを読み取っています…';
+  $('#receipt-status').hidden = false;
+  $('#receipt-status').textContent = '写真をAnthropic（Claude）に送って読み取っています。30秒ほどかかることがあります。';
+  $('#receipt-body').hidden = true;
+  $('#rc-error').textContent = '';
+  $('#rc-save').disabled = true;
+  dlg.showModal();
+  try {
+    const image = await imageToBase64(file);
+    const today = todayISO();
+    const r = await readReceipt({ apiKey: ai.key, imageBase64: image, categories: state.categories.expense, today });
+    if (!dlg.open) return;
+    if (!r.items.length) throw new ReceiptError('レシートの品目が読み取れませんでした。明るいところで、まっすぐ撮ってみてください');
+    ai.items = r.items.map((it) => ({ ...it, on: true }));
+    ai.total = r.total;
+    $('#receipt-title').textContent = r.store ? `${r.store}のレシート` : 'レシートの内容';
+    $('#receipt-status').textContent = r.dateRead ? '内容を確かめて、直すところがあれば直してから記録してください。' : '日付が読めなかったので今日にしています。内容を確かめてから記録してください。';
+    $('#rc-store').value = r.store;
+    $('#rc-date').value = r.date;
+    $('#rc-byitem').checked = false;
+    $('#receipt-body').hidden = false;
+    renderReceiptItems();
+  } catch (e) {
+    $('#receipt-title').textContent = '読み取れませんでした';
+    $('#receipt-status').hidden = true;
+    $('#rc-error').textContent = e instanceof ReceiptError ? e.message : `読み取れませんでした：${e.message || e}`;
+  }
+}
+
+async function saveReceipt(ev) {
+  ev.preventDefault();
+  const date = $('#rc-date').value;
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) { $('#rc-error').textContent = '日付を入れてください'; return; }
+  const items = ai.items.filter((it) => it.on && it.amount > 0);
+  if (!items.length) { $('#rc-error').textContent = '記録する品目がありません'; return; }
+  const entries = receiptEntries({ store: $('#rc-store').value.trim().slice(0, 40), date, items }, { byItem: $('#rc-byitem').checked, newId });
+  for (const e of entries) {
+    await db.putEntry(e);
+    state.entries.push(e);
+  }
+  $('#receipt-dialog').close();
+  ai.items = [];
+  toast(`レシートから${entries.length}件を記録しました（合計 ${formatYen(entries.reduce((a, e) => a + e.amount, 0))}）`);
+  render();
 }
 
 // ---------- はじめの設定 ----------
@@ -1758,6 +1891,12 @@ function bind() {
   $('#csv-btn').addEventListener('click', exportCsv);
   $('#setup-open').addEventListener('click', () => openSetup(true));
   $('#update-btn').addEventListener('click', checkForUpdate);
+  $('#receipt-btn').addEventListener('click', () => $('#receipt-file').click());
+  $('#receipt-file').addEventListener('change', onReceiptPicked);
+  $('#receipt-form').addEventListener('submit', saveReceipt);
+  $('#rc-cancel').addEventListener('click', () => { const d = $('#receipt-dialog'); if (d.open) d.close(); ai.items = []; });
+  $('#ai-save').addEventListener('click', saveAiKey);
+  $('#ai-clear').addEventListener('click', clearAiKey);
   $('#fixed-add').addEventListener('click', () => openFixedDialog());
   $('#fixed-form').addEventListener('submit', saveFixed);
   $('#fd-cancel').addEventListener('click', closeFixedDialog);
@@ -1895,6 +2034,7 @@ async function init() {
   let added = 0;
   try { added = await runRecurring(); } catch { /* 固定費の記録に失敗してもアプリは使える */ }
   try { await loadDrive(); } catch { /* ドライブの設定がなくてもアプリは使える */ }
+  await loadAiKey();
   resetForm();
   if (!state.profile.setupDone && !state.profile.skipped) openSetup(false);
   else showView('home');
