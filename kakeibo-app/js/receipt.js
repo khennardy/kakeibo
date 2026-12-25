@@ -1,7 +1,12 @@
-// レシートの写真をAIで読み取る（自分のAnthropic APIキーを使う）
-// 写真はAnthropicのAPI（api.anthropic.com）にだけ送ります。キーはこのiPhoneの中だけに保存します。
+// レシートの写真をAIで読み取る（自分のAPIキーを使う：Anthropic Claude か Google Gemini）
+// 写真は選んだ会社のAPIにだけ送ります。キーはこのiPhoneの中だけに保存します。
 
 export const RECEIPT_MODEL = 'claude-opus-5-6';
+export const GEMINI_MODEL = 'gemini-3.8-flash';
+export const PROVIDERS = {
+  anthropic: { label: 'Anthropic（Claude）', company: 'Anthropic', keyHint: 'sk-ant-…', keyRe: /^sk-ant-[A-Za-z0-9_-]{20,}$/, keyName: 'Anthropic APIキー（sk-ant- で始まるもの）' },
+  gemini: { label: 'Google Gemini', company: 'Google', keyHint: 'AIza…', keyRe: /^AIza[0-9A-Za-z_-]{30,}$/, keyName: 'Google AI StudioのAPIキー（AIza で始まるもの）' },
+};
 const MAX_EDGE = 1568; // 画像の長い辺（これより大きいと送るのに時間がかかるだけ）
 
 // 読み取り結果の形（構造化出力のJSONスキーマ）
@@ -96,8 +101,80 @@ export async function imageToBase64(file) {
 
 export class ReceiptError extends Error {}
 
+// Geminiの構造化出力の形（OpenAPIの書き方）
+export function geminiSchema(categories) {
+  return {
+    type: 'OBJECT',
+    properties: {
+      store: { type: 'STRING' },
+      date: { type: 'STRING' },
+      total: { type: 'INTEGER' },
+      items: {
+        type: 'ARRAY',
+        items: {
+          type: 'OBJECT',
+          properties: { name: { type: 'STRING' }, amount: { type: 'INTEGER' }, category: { type: 'STRING', enum: categories } },
+          required: ['name', 'amount', 'category'],
+        },
+      },
+    },
+    required: ['store', 'date', 'total', 'items'],
+  };
+}
+
+// Geminiに読み取ってもらう（generateContent をそのまま呼ぶ）
+async function readWithGemini({ apiKey, imageBase64, categories, today, fetchFn = fetch }) {
+  const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent`;
+  const prompt = `${receiptPrompt(categories, today)}\n- 答えは JSON だけにします：{"store": 店名, "date": "YYYY-MM-DD", "total": 合計, "items": [{"name": 品目, "amount": 金額, "category": カテゴリ}]}`;
+  const body = (withSchema) => JSON.stringify({
+    contents: [{ parts: [{ inline_data: { mime_type: 'image/jpeg', data: imageBase64 } }, { text: prompt }] }],
+    generationConfig: { responseMimeType: 'application/json', ...(withSchema ? { responseSchema: geminiSchema(categories) } : {}) },
+  });
+  const send = (withSchema) => fetchFn(endpoint, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
+    body: body(withSchema),
+  });
+  let res;
+  try {
+    res = await send(true);
+    // 形の指定を受け付けないモデルのときは、指定なしでもう一度
+    if (res.status === 400) {
+      const t = await res.clone().text();
+      if (/schema|responseSchema|enum/i.test(t) && !/API_KEY|api key/i.test(t)) res = await send(false);
+    }
+  } catch {
+    throw new ReceiptError('読み取れませんでした。インターネットにつながっているか確かめてください');
+  }
+  if (!res.ok) {
+    const t = await res.text().catch(() => '');
+    if (res.status === 400 && /API_KEY|api key/i.test(t)) throw new ReceiptError('APIキーが正しくないようです。設定で確かめてください');
+    if (res.status === 401 || res.status === 403) throw new ReceiptError('このAPIキーでは使えないようです（キーの権限や、Gemini APIが使える設定か確かめてください）');
+    if (res.status === 404) throw new ReceiptError(`このモデル（${GEMINI_MODEL}）が使えないようです`);
+    if (res.status === 429) throw new ReceiptError('混み合っているか、無料枠や使える量を超えました。少し待ってからもう一度どうぞ');
+    throw new ReceiptError(`読み取れませんでした（エラー ${res.status}）`);
+  }
+  const data = await res.json().catch(() => null);
+  if (data?.promptFeedback?.blockReason) throw new ReceiptError('この写真は読み取れませんでした');
+  const cand = data?.candidates?.[0];
+  if (!cand || (cand.finishReason && !['STOP', 'MAX_TOKENS'].includes(cand.finishReason))) throw new ReceiptError('この写真は読み取れませんでした');
+  const textOut = (cand.content?.parts || []).filter((p) => !p.thought).map((p) => p.text || '').join('').trim()
+    .replace(/^```(?:json)?\s*/i, '').replace(/```$/, '');
+  try {
+    return cleanReceipt(JSON.parse(textOut), categories, today);
+  } catch {
+    throw new ReceiptError('読み取れませんでした。もう一度撮ってみてください');
+  }
+}
+
+// 選んだAIで読み取る
+export async function readReceipt({ provider = 'anthropic', ...args }) {
+  if (provider === 'gemini') return readWithGemini(args);
+  return readWithClaude(args);
+}
+
 // Claudeに読み取ってもらう。SDKは大きいので、使うときだけ読み込む
-export async function readReceipt({ apiKey, imageBase64, categories, today }) {
+async function readWithClaude({ apiKey, imageBase64, categories, today }) {
   const { Anthropic } = await import('./vendor/anthropic-sdk.js');
   const client = new Anthropic({ apiKey, dangerouslyAllowBrowser: true, maxRetries: 1, timeout: 120000 });
   const send = () => client.beta.messages.create({

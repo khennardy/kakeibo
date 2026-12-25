@@ -10,7 +10,7 @@ import { PRESET_BUDGETS } from './preset.js';
 import { GOOGLE_CLIENT_ID } from './config.js';
 import { monthCsv, csvFileName } from './report.js';
 import { buildPdf, renderReportPages } from './pdf.js';
-import { imageToBase64, readReceipt, receiptEntries, ReceiptError } from './receipt.js';
+import { imageToBase64, readReceipt, receiptEntries, ReceiptError, PROVIDERS } from './receipt.js';
 import {
   cleanProfile, cleanRecurring, generateRecurring, firstMonthFor, suggestBudgets, monthPlan,
   FIXED_SUGGESTIONS, SAVINGS_RATE, RULE_KINDS, toTargetBudgets, upsertRule,
@@ -20,7 +20,7 @@ import {
   findOrCreateFolder, uploadBackup, listBackups, pruneBackups, downloadBackup, revokeToken, DriveAuthError,
 } from './drive.js';
 
-export const APP_VERSION = '1.9.3';
+export const APP_VERSION = '1.9.4';
 const BACKUP_REMIND_DAYS = 14;
 const VIEWS = ['home', 'history', 'budget', 'summary', 'settings'];
 
@@ -1189,37 +1189,59 @@ async function renderStorageStatus() {
 }
 
 // ---------- レシートの読み取り（AI） ----------
-const AI_KEY = 'aiKey';
-const ai = { key: '', items: [] };
+// キーは会社ごとに別に保存する（このiPhoneの中だけ。バックアップには入れない）
+const AI_META = { anthropic: 'aiKey', gemini: 'aiKeyGemini' };
+const ai = { provider: 'anthropic', keys: { anthropic: '', gemini: '' }, items: [], total: 0 };
+const aiKey = () => ai.keys[ai.provider] || '';
 
 async function loadAiKey() {
-  try { ai.key = (await db.getMeta(AI_KEY)) || ''; } catch { ai.key = ''; }
+  try {
+    ai.provider = (await db.getMeta('aiProvider')) === 'gemini' ? 'gemini' : 'anthropic';
+    for (const [p, k] of Object.entries(AI_META)) ai.keys[p] = (await db.getMeta(k)) || '';
+  } catch { /* なくても使える */ }
   renderAi();
 }
 
+const AI_NOTES = {
+  anthropic: 'キーを入れると、記録の画面に「レシート」ボタンが出ます。撮った写真は読み取りのためにAnthropic（Claude）に送られます。料金は自分のAPIの残高から、1枚あたり数円〜10円ほどです（目安）。キーはconsole.anthropic.comで作れます。',
+  gemini: 'キーを入れると、記録の画面に「レシート」ボタンが出ます。撮った写真は読み取りのためにGoogle（Gemini）に送られます。キーはGoogle AI Studio（aistudio.google.com）で作れます。無料枠でも使えますが、無料枠では送った内容がGoogleのサービス改善に使われることがあります。',
+};
+
 function renderAi() {
-  const on = Boolean(ai.key);
-  $('#receipt-btn').hidden = !on;
-  $('#ai-state').textContent = on ? `設定ずみ（…${ai.key.slice(-4)}）` : '未設定';
-  $('#ai-clear').hidden = !on;
+  const prov = PROVIDERS[ai.provider];
+  const key = aiKey();
+  $('#ai-provider').value = ai.provider;
+  $('#receipt-btn').hidden = !key;
+  $('#ai-key-label').textContent = ai.provider === 'gemini' ? 'Gemini APIキー' : 'Anthropic APIキー';
+  $('#ai-state').textContent = key ? `設定ずみ（…${key.slice(-4)}）` : '未設定';
+  $('#ai-clear').hidden = !key;
   $('#ai-key').value = '';
-  $('#ai-key').placeholder = on ? '新しいキーに変えるときだけ入れる' : 'sk-ant-…';
+  $('#ai-key').placeholder = key ? '新しいキーに変えるときだけ入れる' : prov.keyHint;
+  $('#ai-note').textContent = `${AI_NOTES[ai.provider]} キーはこのiPhoneの中だけに保存され、バックアップには入りません。`;
+}
+
+async function changeAiProvider() {
+  ai.provider = $('#ai-provider').value === 'gemini' ? 'gemini' : 'anthropic';
+  await db.setMeta('aiProvider', ai.provider);
+  renderAi();
+  toast(`${PROVIDERS[ai.provider].label}で読み取ります${aiKey() ? '' : '。キーを入れてください'}`);
 }
 
 async function saveAiKey() {
+  const prov = PROVIDERS[ai.provider];
   const key = $('#ai-key').value.trim();
-  if (!/^sk-ant-[A-Za-z0-9_-]{20,}$/.test(key)) { toast('Anthropic APIキー（sk-ant- で始まるもの）を入れてください'); return; }
-  await db.setMeta(AI_KEY, key);
-  ai.key = key;
+  if (!prov.keyRe.test(key)) { toast(`${prov.keyName}を入れてください`); return; }
+  await db.setMeta(AI_META[ai.provider], key);
+  ai.keys[ai.provider] = key;
   renderAi();
   toast('キーを保存しました。記録の画面に「レシート」ボタンが出ます');
 }
 
 async function clearAiKey() {
-  const ok = await confirmDialog({ title: 'APIキーを消しますか？', message: 'レシートの読み取りが使えなくなります。記録はそのまま残ります。', ok: '消す', danger: true });
+  const ok = await confirmDialog({ title: `${PROVIDERS[ai.provider].label}のAPIキーを消しますか？`, message: 'このAIでのレシートの読み取りが使えなくなります。記録はそのまま残ります。', ok: '消す', danger: true });
   if (!ok) return;
-  await db.setMeta(AI_KEY, '');
-  ai.key = '';
+  await db.setMeta(AI_META[ai.provider], '');
+  ai.keys[ai.provider] = '';
   renderAi();
   toast('キーを消しました');
 }
@@ -1257,11 +1279,11 @@ function renderReceiptItems() {
 async function onReceiptPicked() {
   const file = $('#receipt-file').files[0];
   $('#receipt-file').value = '';
-  if (!file || !ai.key) return;
+  if (!file || !aiKey()) return;
   const dlg = $('#receipt-dialog');
   $('#receipt-title').textContent = 'レシートを読み取っています…';
   $('#receipt-status').hidden = false;
-  $('#receipt-status').textContent = '写真をAnthropic（Claude）に送って読み取っています。30秒ほどかかることがあります。';
+  $('#receipt-status').textContent = `写真を${PROVIDERS[ai.provider].label}に送って読み取っています。30秒ほどかかることがあります。`;
   $('#receipt-body').hidden = true;
   $('#rc-error').textContent = '';
   $('#rc-save').disabled = true;
@@ -1269,7 +1291,7 @@ async function onReceiptPicked() {
   try {
     const image = await imageToBase64(file);
     const today = todayISO();
-    const r = await readReceipt({ apiKey: ai.key, imageBase64: image, categories: state.categories.expense, today });
+    const r = await readReceipt({ provider: ai.provider, apiKey: aiKey(), imageBase64: image, categories: state.categories.expense, today });
     if (!dlg.open) return;
     if (!r.items.length) throw new ReceiptError('レシートの品目が読み取れませんでした。明るいところで、まっすぐ撮ってみてください');
     ai.items = r.items.map((it) => ({ ...it, on: true }));
@@ -1896,6 +1918,7 @@ function bind() {
   $('#receipt-form').addEventListener('submit', saveReceipt);
   $('#rc-cancel').addEventListener('click', () => { const d = $('#receipt-dialog'); if (d.open) d.close(); ai.items = []; });
   $('#ai-save').addEventListener('click', saveAiKey);
+  $('#ai-provider').addEventListener('change', changeAiProvider);
   $('#ai-clear').addEventListener('click', clearAiKey);
   $('#fixed-add').addEventListener('click', () => openFixedDialog());
   $('#fixed-form').addEventListener('submit', saveFixed);

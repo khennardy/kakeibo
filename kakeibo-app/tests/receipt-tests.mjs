@@ -1,7 +1,7 @@
 // レシートの読み取りとPDFのテスト（ネットにはつながない）
 // 実行方法: node tests/receipt-tests.mjs
 import assert from 'node:assert/strict';
-import { receiptSchema, receiptPrompt, cleanReceipt, receiptEntries, RECEIPT_MODEL } from '../js/receipt.js';
+import { receiptSchema, receiptPrompt, cleanReceipt, receiptEntries, RECEIPT_MODEL, GEMINI_MODEL, geminiSchema, readReceipt, PROVIDERS, ReceiptError } from '../js/receipt.js';
 import { buildPdf } from '../js/pdf.js';
 
 let n = 0;
@@ -72,6 +72,37 @@ await test('PDF：ページの画像と目次の位置が正しい', () => {
   const offs = [...text.slice(start).matchAll(/^(\d{10}) 00000 n $/gm)].map((m) => Number(m[1]));
   assert.equal(offs.length, 8);
   offs.forEach((o, k) => assert.ok(text.slice(o).startsWith(`${k + 1} 0 obj`), `obj ${k + 1}`));
+});
+
+await test('Gemini：決まった形で頼み、答えを整える。キーの間違いや混雑はわかる言葉に', async () => {
+  const sc = geminiSchema(cats);
+  assert.deepEqual(sc.properties.items.items.properties.category.enum, cats);
+  assert.match(GEMINI_MODEL, /^gemini-/);
+  assert.ok(PROVIDERS.gemini.keyRe.test(`AIza${'a'.repeat(35)}`));
+  assert.ok(!PROVIDERS.gemini.keyRe.test('sk-ant-xxxxxxxxxxxxxxxxxxxxxxxx'));
+  const seen = [];
+  const answer = { candidates: [{ finishReason: 'STOP', content: { parts: [{ text: JSON.stringify({ store: 'A', date: '2026-12-20', total: 500, items: [{ name: 'パン', amount: 500, category: '食費' }] }) }] } }] };
+  const fetchFn = async (url, init) => { seen.push({ url, init }); return new Response(JSON.stringify(answer), { status: 200 }); };
+  const r = await readReceipt({ provider: 'gemini', apiKey: 'AIzaKEY', imageBase64: 'QUJD', categories: cats, today: '2026-12-25', fetchFn });
+  assert.equal(r.items[0].amount, 500);
+  assert.equal(r.date, '2026-12-20');
+  assert.match(seen[0].url, /^https:\/\/generativelanguage\.googleapis\.com\/v1beta\/models\/gemini-[^:]+:generateContent$/);
+  assert.equal(seen[0].init.headers['x-goog-api-key'], 'AIzaKEY');
+  const body = JSON.parse(seen[0].init.body);
+  assert.equal(body.contents[0].parts[0].inline_data.data, 'QUJD');
+  assert.equal(body.generationConfig.responseMimeType, 'application/json');
+  const fail = (status, text) => async () => new Response(text, { status });
+  await assert.rejects(readReceipt({ provider: 'gemini', apiKey: 'x', imageBase64: '', categories: cats, today: '2026-12-25', fetchFn: fail(400, '{"error":{"message":"API key not valid","details":[{"reason":"API_KEY_INVALID"}]}}') }), (e) => e instanceof ReceiptError && /APIキーが正しくない/.test(e.message));
+  await assert.rejects(readReceipt({ provider: 'gemini', apiKey: 'x', imageBase64: '', categories: cats, today: '2026-12-25', fetchFn: fail(429, '{}') }), /少し待って/);
+  // 形の指定を断られたら、指定なしで送り直す
+  let n2 = 0;
+  const schemaFail = async (url, init) => { n2++; return JSON.parse(init.body).generationConfig.responseSchema ? new Response('{"error":{"message":"Invalid responseSchema"}}', { status: 400 }) : new Response(JSON.stringify(answer), { status: 200 }); };
+  const r2 = await readReceipt({ provider: 'gemini', apiKey: 'x', imageBase64: '', categories: cats, today: '2026-12-25', fetchFn: schemaFail });
+  assert.equal(n2, 2);
+  assert.equal(r2.store, 'A');
+  // 安全のために止められたとき
+  const blocked = async () => new Response(JSON.stringify({ candidates: [{ finishReason: 'SAFETY' }] }), { status: 200 });
+  await assert.rejects(readReceipt({ provider: 'gemini', apiKey: 'x', imageBase64: '', categories: cats, today: '2026-12-25', fetchFn: blocked }), /読み取れません/);
 });
 
 console.log(`\n${n}件のレシート・PDFのテストがすべて通りました`);

@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self' https://www.googleapis.com https://oauth2.googleapis.com https://api.anthropic.com; manifest-src 'self'; worker-src 'self'; object-src 'none'; base-uri 'self'; form-action 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self' https://www.googleapis.com https://oauth2.googleapis.com https://api.anthropic.com https://generativelanguage.googleapis.com; manifest-src 'self'; worker-src 'self'; object-src 'none'; base-uri 'self'; form-action 'none'">
   <meta name="referrer" content="no-referrer">
   <meta name="theme-color" content="#0b0b0d">
   <meta name="apple-mobile-web-app-capable" content="yes">
@@ -288,14 +288,20 @@
 
         <h2>レシートの読み取り（AI）</h2>
         <div class="card group">
-          <div class="group-row"><span>Anthropic APIキー</span><strong id="ai-state">未設定</strong></div>
+          <label class="group-row" for="ai-provider"><span>使うAI</span>
+            <select id="ai-provider" class="inline-select">
+              <option value="anthropic">Anthropic（Claude）</option>
+              <option value="gemini">Google Gemini</option>
+            </select>
+          </label>
+          <div class="group-row"><span id="ai-key-label">APIキー</span><strong id="ai-state">未設定</strong></div>
           <div class="group-row ai-key-row">
-            <input id="ai-key" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="sk-ant-…" aria-label="Anthropic APIキー">
+            <input id="ai-key" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="sk-ant-…" aria-label="APIキー">
           </div>
           <button type="button" id="ai-save" class="group-row action">キーを保存する</button>
           <button type="button" id="ai-clear" class="group-row action danger-row" hidden>キーを消す</button>
         </div>
-        <p class="muted small note">キーを入れると、記録の画面に「レシート」ボタンが出ます。撮った写真は読み取りのためにAnthropic（Claude）に送られます。キーはこのiPhoneの中だけに保存され、バックアップには入りません。料金は自分のAPIの残高から、1枚あたり数円〜10円ほどです（目安）。</p>
+        <p id="ai-note" class="muted small note"></p>
 
         <h2>ファイルでバックアップ</h2>
         <div class="card group">
@@ -434,7 +440,7 @@
   <dialog id="receipt-dialog">
     <form id="receipt-form" autocomplete="off">
       <h3 id="receipt-title">レシートを読み取っています…</h3>
-      <p id="receipt-status" class="muted small">写真をAnthropic（Claude）に送っています。少しお待ちください。</p>
+      <p id="receipt-status" class="muted small">写真を送っています。少しお待ちください。</p>
       <div id="receipt-body" hidden>
         <div class="fixed-grid">
           <label class="field"><span class="label">お店</span><input id="rc-store" maxlength="40"></label>

@@ -705,3 +705,5 @@ dialog { background: var(--surface); }
 .rc-item.off { opacity: .45; }
 .rc-total { font-weight: 700; margin: 8px 2px; }
 .rc-total.warn { color: var(--warn); }
+
+.inline-select { width: auto; max-width: 60%; min-height: 40px; padding: 6px 12px; border-radius: 12px; background: var(--sunken); color: var(--text); border: 0; font: inherit; font-weight: 700; }
