@@ -100,6 +100,7 @@ export function validateBackupData(data) {
       memo: typeof e.memo === 'string' ? e.memo.slice(0, 200) : '',
       createdAt: Number(e.createdAt) || Date.now(),
       updatedAt: Number(e.updatedAt) || Date.now(),
+      ...(typeof e.recurringId === 'string' && /^[A-Za-z0-9_-]{1,40}$/.test(e.recurringId) ? { recurringId: e.recurringId } : {}),
     };
   });
   const cats = data.categories || DEFAULT_CATEGORIES;
@@ -107,6 +108,9 @@ export function validateBackupData(data) {
     ? [...new Set(arr.map((c) => c.slice(0, 40)))] : fallback);
   return {
     entries,
+    // プロフィールと固定費は、入っているバックアップのときだけ（古いバックアップには無い）
+    profile: data.profile,
+    recurring: data.recurring,
     budgets: cleanBudgets(data.budgets),
     categories: {
       expense: clean(cats.expense, DEFAULT_CATEGORIES.expense),

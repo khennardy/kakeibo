@@ -2,7 +2,10 @@
 
 iPhoneのホーム画面に追加して使う、自分用の家計簿Webアプリです。
 
-- ホーム：今月の残り・収入・支出と、収入のうち使った割合
+- はじめの設定：名前、手取りの月収、年齢、家賃、ほかの固定費を聞きます（どれも空欄で進めます。設定 →「設定し直す」でいつでも変えられ、記録は消えません）
+- 固定費の自動記録：家賃などを毎月決まった日に自動で記録します（アプリを開いたとき。同じ月に2回は記録しません。31日にすると短い月は月末）
+- 予算の提案：手取りから固定費を引き、20%を貯金の目安として残して、残りを食費などに分けます（金額は直せます）
+- ホーム：今月の残り・収入・支出と、収入のうち使った割合（今月の収入をまだ記録していないときは、手取りの月収を「収入（見込み）」として使います）
 - 支出・収入の入力（金額・日付・カテゴリ・メモ）。カテゴリはアイコンと色つき
 - 予算：カテゴリごとに毎月の上限を決めて、残り額・使った割合・1日あたりの目安を輪グラフとバーで表示。80%で注意、超えるとオーバーの色になります
 - 履歴：月ごとの記録と合計
@@ -18,6 +21,7 @@ iPhoneのホーム画面に追加して使う、自分用の家計簿Webアプ�
 ## データの安全について
 
 - 記録は **iPhoneの中（IndexedDB）だけ** に保存します。サーバーやGitHubには送りません。
+- 名前・月収・年齢・固定費も、記録と同じくiPhoneの中だけに保存し、バックアップ（ファイル・Googleドライブ）には暗号化して入れます。コードには入りません。
 - アプリ内の設定（CSP）で、外部への通信はGoogleドライブ（自分でつないだときだけ）以外できないようにしています。
 - バックアップは AES-GCM（256bit）で暗号化し、鍵はパスワードから PBKDF2（SHA-256、60万回）で作ります。パスワードを知らない人は中身を読めません。
 - パスワードはどこにも保存しません。**忘れると誰にも戻せない** ので、パスワード管理アプリなどに控えてください。
@@ -85,7 +89,6 @@ Do this before you upload the app to GitHub. Your GitHub Pages address will be `
    - **Authorized JavaScript origins:** `https://YOUR-GITHUB-NAME.github.io`
    - **Authorized redirect URIs:** `https://YOUR-GITHUB-NAME.github.io/kakeibo/` (exactly like this, with `/kakeibo/` and the slash at the end)
    - Press **Create** and copy the **Client ID** (it ends with `.apps.googleusercontent.com`).
-   214373406606-qp76rsul0v5j6bm6qim3f3t4q012ch4t.apps.googleusercontent.com
    - Ignore the client secret. The app doesn't use it, and it must never go in the repository.
 8. Open `js/config.js` and paste the Client ID between the quotes:
    `export const GOOGLE_CLIENT_ID = '1234...apps.googleusercontent.com';`
@@ -110,7 +113,7 @@ Measured with 10 records a day: about 75 KB per month of records, 0.9 MB after 1
 
 ファイルを直してGitHubにアップロードし直すときは、次の2か所の数字を上げてください。上げないと、iPhoneに古い版が残ります。
 
-- `sw.js` の `CACHE_VERSION`（例：`kakeibo-v1.5.0` → `kakeibo-v1.5.1`）
+- `sw.js` の `CACHE_VERSION`（例：`kakeibo-v1.6.0` → `kakeibo-v1.6.1`）
 - `js/app.js` の `APP_VERSION`
 
 アプリを開くと「新しいバージョンがあります」と出るので、「更新する」を押すと切り替わります。
@@ -137,6 +140,7 @@ js/drive.js       Googleドライブへの自動バックアップ
 js/config.js      GoogleのクライアントID（自分で入れる）
 js/logic.js       集計・予算などの計算
 js/report.js      月のCSV
+js/recurring.js   はじめの設定・固定費の自動記録・予算の提案
 js/categories.js  カテゴリのアイコンと色
 js/preset.js      おすすめ予算ボタン用（空のときボタンは出ません。自分の金額は書かないでください）
 js/hot.js         プレビュー画面用（iPhoneでは何もしません）

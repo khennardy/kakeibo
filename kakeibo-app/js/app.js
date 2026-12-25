@@ -10,11 +10,15 @@ import { PRESET_BUDGETS } from './preset.js';
 import { GOOGLE_CLIENT_ID } from './config.js';
 import { monthCsv, csvFileName } from './report.js';
 import {
+  cleanProfile, cleanRecurring, generateRecurring, firstMonthFor, suggestBudgets, expectedIncome,
+  FIXED_SUGGESTIONS, SAVINGS_RATE,
+} from './recurring.js';
+import {
   buildAuthUrl, parseAuthResponse, newState, autoBackupAction, backupFileName,
   findOrCreateFolder, uploadBackup, listBackups, pruneBackups, downloadBackup, revokeToken, DriveAuthError,
 } from './drive.js';
 
-export const APP_VERSION = '1.5.0';
+export const APP_VERSION = '1.6.0';
 const BACKUP_REMIND_DAYS = 14;
 const VIEWS = ['home', 'history', 'budget', 'summary', 'settings'];
 
@@ -38,6 +42,8 @@ const state = {
   entries: [],
   categories: structuredClone(DEFAULT_CATEGORIES),
   budgets: {},
+  profile: cleanProfile({}),
+  recurring: [],
   budgetEditing: false,
   type: 'expense',
   category: null,
@@ -63,7 +69,8 @@ function showView(name) {
   state.view = name;
   for (const v of $$('.view')) v.classList.toggle('active', v.id === `view-${name}`);
   const idx = VIEWS.indexOf(name);
-  $('.tab-thumb').style.transform = `translateX(${idx * 100}%)`;
+  if (idx >= 0) $('.tab-thumb').style.transform = `translateX(${idx * 100}%)`;
+  document.body.classList.toggle('in-setup', name === 'setup');
   for (const b of $$('.tabbar button')) {
     const on = b.dataset.view === name;
     b.classList.toggle('active', on);
@@ -197,6 +204,7 @@ async function onSubmit(ev) {
     memo: $('#memo').value.trim().slice(0, 200),
     createdAt: old ? old.createdAt : now,
     updatedAt: now,
+    ...(old && old.recurringId ? { recurringId: old.recurringId } : {}),
   };
   try {
     await db.putEntry(entry);
@@ -261,7 +269,7 @@ async function onDelete() {
 
 // ---------- 一覧の1行 ----------
 function entryRow(e, { showDate = false } = {}) {
-  const sub = [showDate ? dayLabel(e.date) : null, e.memo || null].filter(Boolean).join(' ・ ');
+  const sub = [showDate ? dayLabel(e.date) : null, e.recurringId ? '毎月' : null, e.memo || null].filter(Boolean).join(' ・ ');
   return h('li', {},
     h('button', { type: 'button', class: 'row-btn', onclick: () => startEdit(e) },
       categoryBadge(e.category, e.type),
@@ -276,18 +284,26 @@ function renderHome() {
   const month = monthOf(todayISO());
   const s = summarize(state.entries, month);
   $('#hero-month').textContent = monthLabel(month).replace(/^\d+年/, '');
-  setMoney($('#hero-balance'), s.balance < 0 ? `−${formatYen(-s.balance)}` : formatYen(s.balance));
-  $('#hero-income').textContent = formatYen(s.income);
+  const greet = $('#hero-greet');
+  greet.hidden = !state.profile.name;
+  greet.textContent = state.profile.name ? `こんにちは、${state.profile.name}さん` : '';
+  // 今月の収入をまだ記録していなければ、手取りの月収を見込みとして使う
+  const inc = expectedIncome(s.income, state.profile.salary);
+  const balance = inc.amount - s.expense;
+  setMoney($('#hero-balance'), balance < 0 ? `−${formatYen(-balance)}` : formatYen(balance));
+  $('#hero-income').textContent = formatYen(inc.amount);
+  $('#hero-income-k').textContent = inc.estimated ? '収入（見込み）' : '収入';
   $('#hero-expense').textContent = formatYen(s.expense);
   const meter = $('#hero-meter');
   const note = $('#hero-note');
-  if (s.income > 0) {
-    const pct = Math.round((s.expense / s.income) * 100);
+  if (inc.amount > 0) {
+    const pct = Math.round((s.expense / inc.amount) * 100);
+    const base = inc.estimated ? '手取りの見込み' : '収入';
     meter.style.width = `${Math.min(100, pct)}%`;
     meter.classList.toggle('over', pct > 100);
     note.textContent = pct > 100
-      ? `収入より ${formatYen(s.expense - s.income)} 多く使っています`
-      : `収入の ${pct}% を使いました`;
+      ? `${base}より ${formatYen(s.expense - inc.amount)} 多く使っています`
+      : `${base}の ${pct}% を使いました`;
   } else {
     meter.style.width = s.expense ? '100%' : '0%';
     meter.classList.remove('over');
@@ -833,6 +849,8 @@ async function exportBackup() {
       entries: state.entries,
       categories: state.categories,
       budgets: state.budgets,
+      profile: state.profile,
+      recurring: state.recurring,
     }, pass);
     const name = `kakeibo-backup-${todayISO()}.json`;
     const file = new File([text], name, { type: 'application/json' });
@@ -875,10 +893,14 @@ async function importBackupText(text, label) {
     danger: true,
   });
   if (!ok) return;
-  await db.replaceAll(data.entries, data.categories, data.budgets);
+  const profile = data.profile !== undefined ? cleanProfile(data.profile) : undefined;
+  const recurring = data.recurring !== undefined ? cleanRecurring(data.recurring) : undefined;
+  await db.replaceAll(data.entries, data.categories, data.budgets, { profile, recurring });
   state.entries = data.entries;
   state.categories = data.categories;
   state.budgets = data.budgets;
+  if (profile) state.profile = profile;
+  if (recurring) state.recurring = recurring;
   resetForm();
   toast(`${data.entries.length}件の記録を戻しました`);
   render();
@@ -915,6 +937,303 @@ async function renderStorageStatus() {
       ? 'このブラウザはデータを消さずに残す設定になっています。'
       : 'ホーム画面に追加して使うと、データが消されにくくなります。';
   } catch { el.textContent = ''; }
+}
+
+// ---------- はじめの設定 ----------
+const setup = { step: 0, draft: null, error: '' };
+const SETUP_LAST = 6;
+const newRuleId = () => `r${Date.now().toString(36)}${Math.random().toString(36).slice(2, 7)}`;
+const intOrNull = (v, min, max) => {
+  const n = parseAmount(String(v ?? '').trim() === '' ? 'x' : v);
+  if (String(v ?? '').trim() === '0') return min <= 0 ? 0 : null;
+  return n != null && n >= min && n <= max ? n : null;
+};
+
+function openSetup(fromSettings = false) {
+  const rent = state.recurring.find((r) => r.kind === 'rent');
+  setup.draft = {
+    name: state.profile.name || '',
+    salary: state.profile.salary ?? '',
+    age: state.profile.age ?? '',
+    rent: rent ? { id: rent.id, amount: rent.amount, day: rent.day } : { id: null, amount: '', day: 27 },
+    fixed: state.recurring.filter((r) => r.kind !== 'rent')
+      .map((r) => ({ id: r.id, name: r.name, amount: r.amount, category: r.category, day: r.day })),
+    makeRecurring: state.recurring.length ? state.recurring.some((r) => r.active) : true,
+    makeBudgets: true,
+    budgets: null,
+  };
+  setup.step = fromSettings ? 1 : 0;
+  setup.error = '';
+  showView('setup');
+}
+
+async function skipSetup() {
+  state.profile = { ...state.profile, skipped: true };
+  await db.setMeta('profile', state.profile);
+  showView('home');
+}
+
+function fixedList(d) {
+  const list = [];
+  if (d.rent.amount > 0) list.push({ id: d.rent.id, kind: 'rent', name: '家賃', amount: d.rent.amount, category: '住居', day: d.rent.day });
+  for (const f of d.fixed) if (f.amount > 0) list.push({ ...f, kind: 'fixed' });
+  return list;
+}
+
+// いまの画面の入力を読む。正しくなければエラーの文を返す
+function collectStep() {
+  const d = setup.draft;
+  const val = (id) => { const el = $(id); return el ? el.value : ''; };
+  const money = (id, label) => {
+    const raw = String(val(id)).trim();
+    if (!raw) return { v: '' };
+    const n = parseAmount(raw);
+    return n == null ? { err: `${label}は数字で入れてください` } : { v: n };
+  };
+  const dayOf = (id) => { const n = intOrNull(val(id), 1, 31); return n == null ? 27 : n; };
+  if (setup.step === 1) d.name = String(val('#su-name')).trim().slice(0, 30);
+  if (setup.step === 2) { const r = money('#su-salary', '月収'); if (r.err) return r.err; d.salary = r.v; }
+  if (setup.step === 3) {
+    const raw = String(val('#su-age')).trim();
+    if (raw && intOrNull(raw, 0, 120) == null) return '年齢は数字で入れてください';
+    d.age = raw ? intOrNull(raw, 0, 120) : '';
+  }
+  if (setup.step === 4) {
+    const r = money('#su-rent', '家賃'); if (r.err) return r.err;
+    d.rent = { ...d.rent, amount: r.v, day: dayOf('#su-rent-day') };
+  }
+  if (setup.step === 5) {
+    for (const [i, f] of d.fixed.entries()) {
+      f.name = String(val(`#fx-name-${i}`)).trim().slice(0, 40) || '固定費';
+      const r = money(`#fx-amount-${i}`, `「${f.name}」の金額`); if (r.err) return r.err;
+      f.amount = r.v;
+      f.day = dayOf(`#fx-day-${i}`);
+      f.category = val(`#fx-cat-${i}`) || f.category || 'その他';
+    }
+  }
+  if (setup.step === 6) {
+    d.makeRecurring = Boolean($('#su-recurring') && $('#su-recurring').checked);
+    d.makeBudgets = Boolean($('#su-budgets') && $('#su-budgets').checked);
+    if (d.budgets) {
+      for (const el of $$('#su-budget-list input')) {
+        const raw = el.value.trim();
+        const n = raw ? parseAmount(raw) : 0;
+        if (raw && n == null) return `「${el.dataset.cat}」の予算は数字で入れてください`;
+        d.budgets[el.dataset.cat] = n || 0;
+      }
+    }
+  }
+  return '';
+}
+
+function setupGo(delta) {
+  const err = collectStep();
+  if (err && delta > 0) { setup.error = err; renderSetup(); return; }
+  setup.error = '';
+  setup.step = Math.max(0, Math.min(SETUP_LAST, setup.step + delta));
+  if (setup.step === SETUP_LAST) {
+    const d = setup.draft;
+    d.budgets = suggestBudgets(Number(d.salary) || 0, fixedList(d)).budgets;
+  }
+  renderSetup();
+  window.scrollTo(0, 0);
+}
+
+function yenInput(id, value, big = false) {
+  const input = h('input', { id, inputmode: 'numeric', placeholder: '0', autocomplete: 'off', enterkeyhint: 'next' });
+  input.value = value === '' || value == null ? '' : String(value);
+  return h('label', { class: `yen-field${big ? ' big' : ''}`, for: id }, h('span', { text: '¥' }), input);
+}
+
+function dayInput(id, value) {
+  const input = h('input', { id, inputmode: 'numeric', placeholder: '27', autocomplete: 'off', 'aria-label': '毎月の日' });
+  input.value = String(value || 27);
+  return input;
+}
+
+function categorySelect(id, value) {
+  const cats = [...state.categories.expense];
+  if (value && !cats.includes(value)) cats.push(value);
+  const sel = h('select', { id }, ...cats.map((c) => h('option', { value: c, text: c })));
+  sel.value = value || 'その他';
+  return sel;
+}
+
+function setupStepNodes() {
+  const d = setup.draft;
+  const salary = Number(d.salary) || 0;
+  switch (setup.step) {
+    case 0: return [
+      h('div', { class: 'setup-hero' },
+        h('h1', { text: 'ようこそ' }),
+        h('p', { text: 'はじめに、いくつか教えてください。1分ほどで終わります。入れた内容はこのiPhoneの中だけに保存され、どれも空欄のままで進めます。' })),
+      h('p', { class: 'setup-lead', text: '名前、手取りの月収、年齢、家賃と毎月の固定費を聞きます。固定費は毎月自動で記録でき、予算の目安も作れます。' }),
+    ];
+    case 1: {
+      const input = h('input', { id: 'su-name', autocomplete: 'nickname', placeholder: '呼んでほしい名前', maxlength: '30' });
+      input.value = d.name || '';
+      return [h('h1', { text: 'お名前は？' }), h('p', { class: 'setup-lead', text: 'ホーム画面であいさつに使います。' }), input];
+    }
+    case 2: return [
+      h('h1', { text: '手取りの月収は？' }),
+      h('p', { class: 'setup-lead', text: '税金や保険料を引いたあと、毎月口座に入る金額です。今月の収入をまだ記録していないとき、ホームの「収入（見込み）」に使います。' }),
+      yenInput('su-salary', d.salary, true),
+    ];
+    case 3: {
+      const input = h('input', { id: 'su-age', inputmode: 'numeric', placeholder: '例：30', maxlength: '3' });
+      input.value = d.age === '' || d.age == null ? '' : String(d.age);
+      return [h('h1', { text: '年齢は？' }), h('p', { class: 'setup-lead', text: 'プロフィールとして残すだけです。空欄のままでもかまいません。' }), input];
+    }
+    case 4: return [
+      h('h1', { text: '家賃は？' }),
+      h('p', { class: 'setup-lead', text: '管理費などを含めた毎月の金額と、引き落とされる日です。月末なら31と入れてください（短い月は月末になります）。' }),
+      h('label', { class: 'field' }, h('span', { class: 'label', text: '毎月の金額' }), yenInput('su-rent', d.rent.amount, true)),
+      h('label', { class: 'field' }, h('span', { class: 'label', text: '毎月の日（1〜31）' }), dayInput('su-rent-day', d.rent.day)),
+    ];
+    case 5: {
+      const items = d.fixed.map((f, i) => h('div', { class: 'card fixed-item' },
+        h('div', { class: 'fixed-head' },
+          (() => { const el = h('input', { id: `fx-name-${i}`, maxlength: '40', 'aria-label': '名前' }); el.value = f.name || ''; return el; })(),
+          h('button', { type: 'button', class: 'icon-del', 'aria-label': `${f.name || '固定費'}を消す`, onclick: () => { collectStep(); d.fixed.splice(i, 1); renderSetup(); } },
+            (() => { const sv = iconSvg(''); sv.append(svgEl('path', { d: 'M6 6l12 12' }), svgEl('path', { d: 'M18 6 6 18' })); return sv; })())),
+        h('div', { class: 'fixed-grid' },
+          h('label', { class: 'field' }, h('span', { class: 'label', text: '金額' }), yenInput(`fx-amount-${i}`, f.amount)),
+          h('label', { class: 'field' }, h('span', { class: 'label', text: '毎月の日' }), dayInput(`fx-day-${i}`, f.day)),
+          h('label', { class: 'field full' }, h('span', { class: 'label', text: 'カテゴリ' }), categorySelect(`fx-cat-${i}`, f.category)))));
+      const add = (name, category) => { collectStep(); d.fixed.push({ id: null, name, amount: '', category, day: 27 }); renderSetup(); };
+      return [
+        h('h1', { text: 'ほかの固定費は？' }),
+        h('p', { class: 'setup-lead', text: '光熱費、スマホ、サブスク、分割払いなど、毎月だいたい決まって出ていくお金です。金額が毎月少し変わるものは、だいたいの金額でかまいません。' }),
+        h('div', { class: 'fixed-list' }, ...items),
+        h('div', { class: 'chips' },
+          ...FIXED_SUGGESTIONS.filter(([n]) => !d.fixed.some((f) => f.name === n))
+            .map(([n, c]) => h('button', { type: 'button', class: 'chip', text: `＋ ${n}`, onclick: () => add(n, c) })),
+          h('button', { type: 'button', class: 'chip', text: '＋ 自分で追加', onclick: () => add('', 'その他') })),
+      ];
+    }
+    default: {
+      const list = fixedList(d);
+      const fixedTotal = list.reduce((a, f) => a + f.amount, 0);
+      const free = Math.max(0, salary - fixedTotal);
+      const rows = [
+        ['手取りの月収', salary ? formatYen(salary) : '—'],
+        ['毎月の固定費', `${formatYen(fixedTotal)}（${list.length}件）`],
+      ];
+      const budgetInputs = Object.entries(d.budgets || {}).map(([cat, v], i) => {
+        const input = h('input', { id: `su-b-${i}`, inputmode: 'numeric', 'data-cat': cat, 'aria-label': `${cat}の予算（円）` });
+        input.value = v ? String(v) : '';
+        return h('li', {}, h('div', { class: 'binput' }, categoryBadge(cat, 'expense'), h('label', { for: `su-b-${i}`, text: cat }),
+          h('span', { class: 'yen-in' }, h('span', { text: '¥' }), input)));
+      });
+      const recurringBox = h('input', { type: 'checkbox', id: 'su-recurring', class: 'switch' });
+      recurringBox.checked = d.makeRecurring !== false;
+      const budgetBox = h('input', { type: 'checkbox', id: 'su-budgets', class: 'switch' });
+      budgetBox.checked = d.makeBudgets !== false;
+      const draftWrap = h('ul', { id: 'su-budget-list', class: 'list card budget-draft' }, ...budgetInputs);
+      draftWrap.hidden = !budgetBox.checked || !budgetInputs.length;
+      budgetBox.addEventListener('change', () => { draftWrap.hidden = !budgetBox.checked || !budgetInputs.length; });
+      const today = todayISO();
+      const thisMonth = list.filter((f) => firstMonthFor(f.day, today) === monthOf(today)).length;
+      return [
+        h('h1', { text: 'この内容でよいですか？' }),
+        h('div', { class: 'card group sum-list' },
+          ...rows.map(([k, v]) => h('div', { class: 'group-row' }, h('span', { text: k }), h('strong', { text: v }))),
+          h('div', { class: 'group-row total' }, h('span', { text: '自由に使えるお金' }), h('strong', { text: salary ? formatYen(free) : '—' })),
+          salary ? h('div', { class: 'group-row' }, h('span', { text: `貯金の目安（${Math.round(SAVINGS_RATE * 100)}%）` }), h('strong', { text: formatYen(Math.round((free * SAVINGS_RATE) / 1000) * 1000) })) : null),
+        h('div', { class: 'card group' },
+          h('label', { class: 'check-row', for: 'su-recurring' }, recurringBox,
+            h('span', {}, h('b', { text: '固定費を毎月自動で記録する' }),
+              h('small', { text: `それぞれの日に、アプリを開いたとき記録します。今月は、まだ日付が来ていない${thisMonth}件だけ記録します（すでに過ぎたものは来月から）。` }))),
+          h('label', { class: 'check-row', for: 'su-budgets' }, budgetBox,
+            h('span', {}, h('b', { text: '予算をこの内容で作る' }),
+              h('small', { text: `固定費はそのカテゴリの予算に、残りは貯金の分を除いて日々のカテゴリに分けました。金額は下で直せます。${Object.keys(state.budgets).length ? 'いまの予算は置き換わります。' : ''}` })))),
+        draftWrap,
+      ];
+    }
+  }
+}
+
+function renderSetup() {
+  if (!setup.draft) return;
+  const total = SETUP_LAST;
+  const first = setup.step === 0;
+  const last = setup.step === SETUP_LAST;
+  const bar = h('span');
+  bar.style.width = `${(setup.step / total) * 100}%`;
+  const back = h('button', { type: 'button', class: 'btn ghost', text: '戻る', onclick: () => setupGo(-1) });
+  const next = h('button', { type: 'button', id: 'setup-next', class: 'btn primary', text: first ? 'はじめる' : last ? 'この内容で始める' : '次へ', onclick: () => (last ? finishSetup() : setupGo(1)) });
+  $('#setup-body').replaceChildren(
+    h('div', { class: 'setup-top' },
+      h('div', { class: 'setup-progress', 'aria-hidden': 'true' }, bar),
+      h('span', { class: 'setup-count', text: first ? '' : `${setup.step} / ${total}` })),
+    h('div', { class: 'setup-main' }, ...setupStepNodes(), h('p', { class: 'error', role: 'alert', text: setup.error })),
+    h('div', { class: `setup-actions${first ? ' single' : ''}` }, first ? null : back, next),
+    h('button', { type: 'button', id: 'setup-skip', class: 'link setup-skip', text: state.profile.setupDone ? 'やめる' : 'あとで設定する', onclick: () => (state.profile.setupDone ? showView('settings') : skipSetup()) }),
+  );
+}
+
+async function finishSetup() {
+  const err = collectStep();
+  if (err) { setup.error = err; renderSetup(); return; }
+  const d = setup.draft;
+  const today = todayISO();
+  const old = new Map(state.recurring.map((r) => [r.id, r]));
+  const rules = cleanRecurring(fixedList(d).map((f) => {
+    const id = f.id || newRuleId();
+    const o = old.get(id);
+    // 止めていた固定費をまた動かすときは、止めていた間の分はさかのぼらない
+    const keep = o && o.active && d.makeRecurring;
+    return {
+      ...f, id, active: d.makeRecurring,
+      startMonth: keep ? o.startMonth : firstMonthFor(f.day, today),
+      lastMonth: keep ? o.lastMonth : null,
+    };
+  }));
+  state.profile = cleanProfile({
+    name: d.name, salary: d.salary === '' ? null : Number(d.salary), age: d.age === '' ? null : Number(d.age), setupDone: true,
+  });
+  state.recurring = rules;
+  // 固定費のカテゴリが一覧になければ足す
+  for (const r of rules) if (!state.categories.expense.includes(r.category)) state.categories.expense.push(r.category);
+  await db.setMeta('categories', state.categories);
+  if (d.makeBudgets && d.budgets) {
+    const b = cleanBudgets(d.budgets);
+    for (const c of Object.keys(b)) if (!state.categories.expense.includes(c)) state.categories.expense.push(c);
+    state.budgets = b;
+    await db.setMeta('budgets', b);
+    await db.setMeta('categories', state.categories);
+  }
+  await db.setMeta('profile', state.profile);
+  await db.setMeta('recurring', state.recurring);
+  const added = await runRecurring();
+  setType(state.type);
+  showView('home');
+  toast(added ? `設定しました。固定費を${added}件記録しました` : '設定しました');
+}
+
+// 期日が来た固定費を記録する（アプリを開いたときと、設定のあと）
+async function runRecurring() {
+  if (!state.recurring.some((r) => r.active)) return 0;
+  const ids = new Set(state.entries.map((e) => e.id));
+  const { entries, rules } = generateRecurring(state.recurring, todayISO(), ids);
+  for (const e of entries) {
+    await db.putEntry(e);
+    state.entries.push(e);
+  }
+  state.recurring = rules;
+  await db.setMeta('recurring', rules);
+  return entries.length;
+}
+
+function renderProfileInfo() {
+  const p = state.profile;
+  $('#pf-name').textContent = p.name || '—';
+  $('#pf-salary').textContent = p.salary ? formatYen(p.salary) : '—';
+  const n = state.recurring.length;
+  const total = state.recurring.reduce((a, r) => a + r.amount, 0);
+  const auto = state.recurring.some((r) => r.active);
+  $('#pf-fixed').textContent = n ? `${n}件・${formatYen(total)}${auto ? '（自動で記録）' : ''}` : '—';
+  $('#setup-open').textContent = p.setupDone ? '設定し直す' : 'はじめの設定をする';
 }
 
 // ---------- Googleドライブ ----------
@@ -1039,6 +1358,8 @@ function backupPayload() {
     entries: state.entries,
     categories: state.categories,
     budgets: state.budgets,
+    profile: state.profile,
+    recurring: state.recurring,
   };
 }
 
@@ -1151,7 +1472,8 @@ function render() {
   if (state.view === 'history') renderHistory();
   if (state.view === 'budget') renderBudget();
   if (state.view === 'summary') renderSummary();
-  if (state.view === 'settings') { renderCategories(); renderStorageStatus(); }
+  if (state.view === 'settings') { renderCategories(); renderStorageStatus(); renderProfileInfo(); }
+  if (state.view === 'setup') renderSetup();
   renderBackupInfo();
   renderDrive();
 }
@@ -1179,6 +1501,7 @@ function bind() {
   $('#export-btn').addEventListener('click', exportBackup);
   $('#import-btn').addEventListener('click', () => $('#import-file').click());
   $('#csv-btn').addEventListener('click', exportCsv);
+  $('#setup-open').addEventListener('click', () => openSetup(true));
   $('#pdf-btn').addEventListener('click', exportPdf);
   for (const b of $$('[data-drive-connect]')) b.addEventListener('click', connectDrive);
   $('#drive-now').addEventListener('click', () => runDriveBackup());
@@ -1229,9 +1552,18 @@ async function init() {
   } catch (e) {
     toast(`データを読み込めませんでした：${e.message || e}`);
   }
+  try {
+    const [profile, recurring] = await Promise.all([db.getMeta('profile'), db.getMeta('recurring')]);
+    state.profile = cleanProfile(profile);
+    state.recurring = cleanRecurring(recurring);
+  } catch { /* なくても使える */ }
+  let added = 0;
+  try { added = await runRecurring(); } catch { /* 固定費の記録に失敗してもアプリは使える */ }
   try { await loadDrive(); } catch { /* ドライブの設定がなくてもアプリは使える */ }
   resetForm();
-  showView('home');
+  if (!state.profile.setupDone && !state.profile.skipped) openSetup(false);
+  else showView('home');
+  if (added) toast(`今月の固定費を${added}件記録しました`);
   if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
   try {
     if (!(await handleAuthReturn())) await maybeAutoBackup();

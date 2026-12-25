@@ -21,16 +21,22 @@
 </head>
 <body>
   <main>
+    <!-- はじめの設定（最初に開いたとき／設定から） -->
+    <section id="view-setup" class="view setup" aria-label="はじめの設定">
+      <div class="setup-in" id="setup-body"></div>
+    </section>
+
     <!-- ホーム（今月のまとめと入力） -->
     <section id="view-home" class="view active" aria-label="ホーム">
       <header class="hero">
         <div class="hero-in">
+          <p id="hero-greet" class="hero-greet" hidden></p>
           <p class="hero-label"><span id="hero-month"></span>の残り</p>
           <p id="hero-balance" class="hero-balance">¥0</p>
           <div class="hero-row">
             <div class="hero-stat">
               <span class="dot dot-in"></span>
-              <span class="hero-k">収入</span>
+              <span class="hero-k" id="hero-income-k">収入</span>
               <strong id="hero-income">¥0</strong>
             </div>
             <div class="hero-stat">
@@ -247,6 +253,15 @@
     <section id="view-settings" class="view" aria-label="設定">
       <header class="bar"><h1>設定</h1></header>
       <div class="pad">
+        <h2>プロフィールと固定費</h2>
+        <div class="card group">
+          <div class="group-row"><span>名前</span><strong id="pf-name">—</strong></div>
+          <div class="group-row"><span>手取りの月収</span><strong id="pf-salary">—</strong></div>
+          <div class="group-row"><span>毎月の固定費</span><strong id="pf-fixed">—</strong></div>
+          <button type="button" id="setup-open" class="group-row action">設定し直す</button>
+        </div>
+        <p class="muted small note">設定し直しても、これまでの記録はそのまま残ります。</p>
+
         <h2>ファイルでバックアップ</h2>
         <div class="card group">
           <div class="group-row">

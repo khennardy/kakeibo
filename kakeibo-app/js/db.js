@@ -54,11 +54,12 @@ export const setMeta = (key, value) =>
   tx(['meta'], 'readwrite', (t) => { t.objectStore('meta').put(value, key); });
 
 // バックアップから全部入れ替える（1つの処理で行うので途中で止まっても半端になりません）
-export const replaceAll = (entries, categories, budgets = {}) =>
+export const replaceAll = (entries, categories, budgets = {}, extra = {}) =>
   tx(['entries', 'meta'], 'readwrite', (t) => {
     const s = t.objectStore('entries');
     s.clear();
     for (const e of entries) s.put(e);
     t.objectStore('meta').put(categories, 'categories');
     t.objectStore('meta').put(budgets, 'budgets');
+    for (const [k, v] of Object.entries(extra)) if (v !== undefined) t.objectStore('meta').put(v, k);
   });

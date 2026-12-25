@@ -510,3 +510,56 @@ dialog p { line-height: 1.7; }
   .print-report tr { break-inside: avoid; }
   .print-report .pr-foot { margin-top: 14pt; font-size: 8pt; color: #5b7380; }
 }
+
+/* はじめの設定 */
+body.in-setup .tabbar { display: none; }
+.setup { min-height: 100vh; min-height: 100dvh; background: var(--bg); }
+.setup-in { max-width: 520px; margin: 0 auto; padding: calc(env(safe-area-inset-top) + 28px) 20px calc(env(safe-area-inset-bottom) + 28px); min-height: 100vh; min-height: 100dvh; display: flex; flex-direction: column; }
+.setup-top { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 44px; }
+.setup-progress { flex: 1; height: 4px; border-radius: 99px; background: var(--line); overflow: hidden; }
+.setup-progress span { display: block; height: 100%; background: var(--pink); border-radius: 99px; transition: width var(--t-ui) var(--ease); }
+.setup-count { font-size: 13px; color: var(--muted); font-weight: 700; min-width: 3em; text-align: right; }
+.setup-main { flex: 1; padding: 32px 0 24px; animation: enter var(--t-view) var(--ease); }
+.setup-main h1 { font-size: 30px; margin: 0 0 10px; color: var(--text); }
+.setup-lead { color: var(--muted); margin: 0 0 24px; line-height: 1.7; }
+.setup-hero { background: var(--ink); color: var(--ice); border-radius: var(--r-card); padding: 28px 22px; margin: -4px 0 24px; position: relative; overflow: hidden; }
+.setup-hero::before { content: ""; position: absolute; inset: -50% -40% auto auto; width: 90%; aspect-ratio: 1; background: radial-gradient(closest-side, rgba(255, 46, 126, .25), transparent); }
+.setup-hero h1 { color: var(--ice); position: relative; }
+.setup-hero p { color: #8ca8b5; margin: 0; position: relative; line-height: 1.7; }
+.setup-actions { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 2fr); gap: 8px; }
+.setup-actions .btn { margin: 0; }
+.setup-actions.single { grid-template-columns: 1fr; }
+.setup-skip { display: block; margin: 8px auto 0; }
+.yen-field { display: flex; align-items: center; gap: 8px; background: var(--sunken); border-radius: var(--r-ctl); padding: 0 16px; border: 1.5px solid transparent; transition: border-color var(--t-ui) var(--ease), background var(--t-ui) var(--ease); }
+.yen-field:focus-within { border-color: var(--pink); background: var(--surface); }
+.yen-field > span { color: var(--muted); font-weight: 700; }
+.yen-field input { background: none; border: 0; padding: 12px 0; font-weight: 700; }
+.yen-field input:focus { background: none; border: 0; }
+.yen-field.big input { font-size: 30px; font-weight: 800; letter-spacing: -.02em; }
+.yen-field.big > span { font-size: 22px; }
+.setup .field { margin: 12px 0; }
+select {
+  font: inherit; font-size: 16px; color: var(--text); width: 100%; min-height: 48px; padding: 10px 14px;
+  border: 1.5px solid transparent; border-radius: var(--r-ctl); background: var(--sunken);
+}
+select:focus { outline: none; border-color: var(--pink); }
+.fixed-list { display: grid; gap: 10px; margin-bottom: 14px; }
+.fixed-item { padding: 14px; }
+.fixed-head { display: flex; gap: 8px; align-items: center; }
+.fixed-head input { flex: 1; font-weight: 700; }
+.fixed-head .icon-del { flex: none; width: 44px; height: 44px; border: 0; border-radius: 50%; background: none; color: var(--over); display: grid; place-items: center; }
+.fixed-grid { display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(0, .8fr); gap: 8px; margin-top: 8px; }
+.fixed-grid .field { margin: 0; }
+.fixed-grid .full { grid-column: 1 / -1; }
+.chips { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0 12px; }
+.chip { border: 0; border-radius: 999px; padding: 8px 14px; min-height: 40px; background: var(--surface); box-shadow: var(--shadow); border: 1px solid var(--edge); font-size: 14px; font-weight: 700; color: var(--text); }
+.sum-list { margin: 0 0 20px; padding: 6px 0; }
+.sum-list .group-row strong { font-size: 17px; letter-spacing: -.01em; }
+.sum-list .group-row.total strong { color: var(--pos); font-size: 19px; }
+.check-row { display: flex; gap: 12px; align-items: flex-start; padding: 14px 16px; cursor: pointer; }
+.check-row input { flex: none; margin-top: 2px; }
+.check-row b { display: block; font-size: 15px; }
+.check-row small { display: block; color: var(--muted); font-size: 13px; line-height: 1.6; margin-top: 2px; }
+.budget-draft { margin-top: 4px; }
+.setup .error { min-height: 1.3em; }
+.hero-greet { margin: 0 0 6px; font-size: 15px; font-weight: 700; color: var(--ice); }
