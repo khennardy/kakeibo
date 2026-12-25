@@ -17,6 +17,7 @@ const ASSETS = [
   './js/config.js',
   './js/drive.js',
   './js/report.js',
+  './js/recurring.js',
   './fonts/inter-latin-var.woff2',
   './fonts/zen-kaku-gothic-new-500.woff2',
   './fonts/zen-kaku-gothic-new-700.woff2',
