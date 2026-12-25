@@ -18,7 +18,7 @@ import {
   findOrCreateFolder, uploadBackup, listBackups, pruneBackups, downloadBackup, revokeToken, DriveAuthError,
 } from './drive.js';
 
-export const APP_VERSION = '1.8.0';
+export const APP_VERSION = '1.9.0';
 const BACKUP_REMIND_DAYS = 14;
 const VIEWS = ['home', 'history', 'budget', 'summary', 'settings'];
 
@@ -88,11 +88,14 @@ function bucketBar({ income, fixed, target, over = 0 }) {
     seg('b-fixed', fixed, '固定費'), seg('b-target', target, '目標予算'), seg('b-over', overShown, '目標を超えた分'), seg('b-save', save, '貯金'));
 }
 
-function bucketRow(cls, name, note, value, sub, subCls = '', valCls = '') {
+// 収入に対する割合（収入がないときは出さない）
+const pctOf = (v, income) => (income > 0 ? `${Math.round((v / income) * 100)}%` : '');
+
+function bucketRow(cls, name, note, value, sub, subCls = '', valCls = '', pct = '') {
   return h('span', { class: 'bk-row' },
     h('span', { class: `bk-dot ${cls}` }),
     h('span', { class: 'bk-name' }, name, h('small', { text: note })),
-    h('span', { class: `bk-val ${valCls}`, text: value }),
+    h('span', { class: `bk-val ${valCls}` }, value, pct ? h('span', { class: 'bk-pct', text: pct }) : null),
     sub ? h('span', { class: `bk-sub ${subCls}`, text: sub }) : null);
 }
 
@@ -120,9 +123,10 @@ function bucketNodes(plan) {
   }
   return [
     income > 0 || f.total || v.fullLimit ? bucketBar({ income, fixed: f.total, target: plan.hasBudgets ? v.fullLimit : 0, over: plan.hasBudgets ? plan.over : 0 }) : null,
-    bucketRow('b-fixed', '固定費', '手が出せない', formatYen(f.total), fixedSub),
-    bucketRow('b-target', '目標予算', 'おさえる', plan.hasBudgets ? formatYen(v.fullLimit) : '—', targetSub, plan.hasBudgets ? `lv-${v.level}` : ''),
-    bucketRow('b-save', '貯金', '残す', saveVal, saveSub, saveCls, saveValCls),
+    bucketRow('b-fixed', '固定費', '手が出せない', formatYen(f.total), fixedSub, '', '', pctOf(f.total, income)),
+    bucketRow('b-target', '目標予算', 'おさえる', plan.hasBudgets ? formatYen(v.fullLimit) : '—', targetSub, plan.hasBudgets ? `lv-${v.level}` : '', '',
+      plan.hasBudgets ? pctOf(v.fullLimit, income) : ''),
+    bucketRow('b-save', '貯金', '残す', saveVal, saveSub, saveCls, saveValCls, saveVal === '—' ? '' : pctOf(plan.savingsNow, income)),
   ];
 }
 
@@ -332,15 +336,20 @@ async function onDelete() {
 }
 
 // ---------- 一覧の1行 ----------
+// 行にカテゴリの色を持たせる（ホームの色つきブロックに使う。CSPのためstyle属性ではなくCSSOMで入れる）
+function withColor(e, el) {
+  el.style.setProperty('--c', categoryStyle(e.category, e.type).color);
+  return el;
+}
 function entryRow(e, { showDate = false } = {}) {
   const sub = [showDate ? dayLabel(e.date) : null, e.recurringId ? '毎月' : null, e.memo || null].filter(Boolean).join(' ・ ');
   return h('li', {},
-    h('button', { type: 'button', class: 'row-btn', onclick: () => startEdit(e) },
+    withColor(e, h('button', { type: 'button', class: 'row-btn', onclick: () => startEdit(e) },
       categoryBadge(e.category, e.type),
       h('span', { class: 'row-main' },
         h('span', { class: 'row-title', text: e.category }),
         sub ? h('span', { class: 'row-sub', text: sub }) : null),
-      h('span', { class: `row-amt ${e.type === 'income' ? 'pos' : ''}`, text: amountText(e) })));
+      h('span', { class: `row-amt ${e.type === 'income' ? 'pos' : ''}`, text: amountText(e) }))));
 }
 
 // ---------- ホーム ----------
@@ -1374,11 +1383,11 @@ function updateSetupBuckets() {
   const save = salary - fixed - target;
   box.replaceChildren(
     salary ? bucketBar({ income: salary, fixed, target }) : null,
-    bucketRow('b-fixed', '固定費', '手が出せない', formatYen(fixed), ''),
-    bucketRow('b-target', '目標予算', 'おさえる', on ? formatYen(target) : '—', on ? '' : '目標予算は作りません'),
+    bucketRow('b-fixed', '固定費', '手が出せない', formatYen(fixed), '', '', '', pctOf(fixed, salary)),
+    bucketRow('b-target', '目標予算', 'おさえる', on ? formatYen(target) : '—', on ? '' : '目標予算は作りません', '', '', on ? pctOf(target, salary) : ''),
     bucketRow('b-save', '貯金', '残す', salary && on ? (save < 0 ? `−${formatYen(-save)}` : formatYen(save)) : '—',
       salary ? (save < 0 && on ? '固定費と目標予算が手取りより多くなっています' : '手取り − 固定費 − 目標予算') : '手取りの月収を入れると計算します',
-      save < 0 && on ? 'neg' : '', save < 0 && on ? 'neg' : ''),
+      save < 0 && on ? 'neg' : '', save < 0 && on ? 'neg' : '', salary && on ? pctOf(save, salary) : ''),
   );
 }
 
