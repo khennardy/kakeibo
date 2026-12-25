@@ -1,7 +1,7 @@
 // オフラインでも開けるように、アプリ本体のファイルだけをキャッシュします。
 // 家計簿のデータ（IndexedDB）はここでは扱いません。
 // ファイルを変えて公開し直すときは、CACHE_VERSION の数字を上げてください。
-const CACHE_VERSION = 'kakeibo-v1.6.0';
+const CACHE_VERSION = 'kakeibo-v1.8.0';
 const ASSETS = [
   './',
   './index.html',

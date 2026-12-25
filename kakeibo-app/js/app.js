@@ -10,15 +10,15 @@ import { PRESET_BUDGETS } from './preset.js';
 import { GOOGLE_CLIENT_ID } from './config.js';
 import { monthCsv, csvFileName } from './report.js';
 import {
-  cleanProfile, cleanRecurring, generateRecurring, firstMonthFor, suggestBudgets, expectedIncome,
-  FIXED_SUGGESTIONS, SAVINGS_RATE,
+  cleanProfile, cleanRecurring, generateRecurring, firstMonthFor, suggestBudgets, monthPlan,
+  FIXED_SUGGESTIONS, SAVINGS_RATE, RULE_KINDS, toTargetBudgets, upsertRule,
 } from './recurring.js';
 import {
   buildAuthUrl, parseAuthResponse, newState, autoBackupAction, backupFileName,
   findOrCreateFolder, uploadBackup, listBackups, pruneBackups, downloadBackup, revokeToken, DriveAuthError,
 } from './drive.js';
 
-export const APP_VERSION = '1.6.0';
+export const APP_VERSION = '1.8.0';
 const BACKUP_REMIND_DAYS = 14;
 const VIEWS = ['home', 'history', 'budget', 'summary', 'settings'];
 
@@ -58,6 +58,72 @@ function setMoney(el, text) {
   const m = /^([+−-]?)¥(.*)$/.exec(text);
   if (!m) { el.textContent = text; return; }
   el.replaceChildren(m[1], h('span', { class: 'y', text: '¥' }), m[2]);
+}
+
+// アプリを使い始めた日（はじめの設定をした日か、いちばん古い記録の日の早いほう）
+function usageStart() {
+  let first = state.profile.setupDate || null;
+  for (const e of state.entries) if (!first || e.date < first) first = e.date;
+  return first;
+}
+
+function planFor(month) {
+  return monthPlan({
+    entries: state.entries, month, today: todayISO(), budgets: state.budgets,
+    rules: state.recurring, salary: state.profile.salary, startDate: usageStart(),
+  });
+}
+
+// 収入を3つに分けた棒：固定費（手が出せない）・目標予算（おさえる）・貯金（残す）。目標を超えた分は赤で、貯金から減らす
+function bucketBar({ income, fixed, target, over = 0 }) {
+  const save = Math.max(0, income - fixed - target - over);
+  const overShown = Math.min(over, Math.max(0, income - fixed - target));
+  const base = Math.max(income, fixed + target + overShown, 1);
+  const seg = (cls, v, label) => {
+    const el = h('span', { class: cls, title: label });
+    el.style.width = `${(Math.max(0, v) / base) * 100}%`;
+    return el;
+  };
+  return h('span', { class: 'stack', role: 'img', 'aria-label': `固定費 ${formatYen(fixed)}、目標予算 ${formatYen(target)}、貯金 ${formatYen(save)}` },
+    seg('b-fixed', fixed, '固定費'), seg('b-target', target, '目標予算'), seg('b-over', overShown, '目標を超えた分'), seg('b-save', save, '貯金'));
+}
+
+function bucketRow(cls, name, note, value, sub, subCls = '', valCls = '') {
+  return h('span', { class: 'bk-row' },
+    h('span', { class: `bk-dot ${cls}` }),
+    h('span', { class: 'bk-name' }, name, h('small', { text: note })),
+    h('span', { class: `bk-val ${valCls}`, text: value }),
+    sub ? h('span', { class: `bk-sub ${subCls}`, text: sub }) : null);
+}
+
+function bucketNodes(plan) {
+  const v = plan.variable;
+  const f = plan.fixed;
+  const income = plan.income.amount;
+  const nextItems = f.items.filter((i) => i.status === 'next').map((i) => i.name);
+  const fixedSub = [`支払いずみ ${formatYen(f.paid)}`, f.left ? `これから ${formatYen(f.left)}` : '', nextItems.length ? `${nextItems.join('・')}は来月から` : '']
+    .filter(Boolean).join('・');
+  const targetSub = plan.hasBudgets
+    ? `使った ${formatYen(v.spent)} / ${formatYen(v.limit)}${v.prorated ? '（今月は日割り）' : ''}${v.left < 0 ? `・${formatYen(-v.left)} オーバー` : ''}`
+    : `目標予算がないので、収入 − 固定費 を使えるお金にしています（使った ${formatYen(v.spent)}）`;
+  let saveVal = '—';
+  let saveSub = '月収を入れるか収入を記録すると計算します';
+  let saveCls = '';
+  let saveValCls = '';
+  if (income > 0) {
+    saveVal = plan.savingsNow < 0 ? `−${formatYen(-plan.savingsNow)}` : formatYen(plan.savingsNow);
+    saveValCls = plan.savingsNow < 0 ? 'neg' : '';
+    if (plan.over > 0) { saveSub = `目標予算を超えた ${formatYen(plan.over)} の分、予定の ${formatYen(plan.savings)} から減っています`; saveCls = 'neg'; }
+    else if (plan.savings < 0) { saveSub = '収入より固定費と目標予算のほうが多くなっています'; saveCls = 'neg'; }
+    else saveSub = `収入${plan.income.estimated ? '（見込み）' : ''} ${formatYen(income)} − 固定費 − 目標予算`;
+    if (!plan.hasBudgets) { saveVal = '—'; saveSub = '目標予算を決めると、残せるお金がわかります'; saveCls = ''; saveValCls = ''; }
+  }
+  return [
+    income > 0 || f.total || v.fullLimit ? bucketBar({ income, fixed: f.total, target: plan.hasBudgets ? v.fullLimit : 0, over: plan.hasBudgets ? plan.over : 0 }) : null,
+    bucketRow('b-fixed', '固定費', '手が出せない', formatYen(f.total), fixedSub),
+    bucketRow('b-target', '目標予算', 'おさえる', plan.hasBudgets ? formatYen(v.fullLimit) : '—', targetSub, plan.hasBudgets ? `lv-${v.level}` : ''),
+    bucketRow('b-save', '貯金', '残す', saveVal, saveSub, saveCls, saveValCls),
+  ];
 }
 
 const signed = (n) => `${n > 0 ? '+' : n < 0 ? '−' : ''}${formatYen(Math.abs(n))}`;
@@ -239,15 +305,13 @@ function flashSaved() {
 
 function saveMessage(entry) {
   const base = `${entry.category} ${amountText(entry)} を記録しました`;
-  const limit = state.budgets[entry.category];
-  if (entry.type !== 'expense' || !limit) return base;
-  const spent = state.entries
-    .filter((e) => e.type === 'expense' && e.category === entry.category && monthOf(e.date) === monthOf(entry.date))
-    .reduce((sum, e) => sum + e.amount, 0);
-  const left = limit - spent;
-  return left >= 0
-    ? `${base}。${entry.category}の予算は残り${formatYen(left)}です`
-    : `${base}。${entry.category}が予算を${formatYen(-left)}超えました`;
+  if (entry.type !== 'expense' || entry.recurringId) return base;
+  const plan = planFor(monthOf(entry.date));
+  const row = plan.variable.rows.find((r) => r.category === entry.category);
+  if (!row) return base;
+  return row.left >= 0
+    ? `${base}。${entry.category}の予算は残り${formatYen(row.left)}です`
+    : `${base}。${entry.category}が予算を${formatYen(-row.left)}超えました`;
 }
 
 async function onDelete() {
@@ -287,27 +351,31 @@ function renderHome() {
   const greet = $('#hero-greet');
   greet.hidden = !state.profile.name;
   greet.textContent = state.profile.name ? `こんにちは、${state.profile.name}さん` : '';
-  // 今月の収入をまだ記録していなければ、手取りの月収を見込みとして使う
-  const inc = expectedIncome(s.income, state.profile.salary);
-  const balance = inc.amount - s.expense;
-  setMoney($('#hero-balance'), balance < 0 ? `−${formatYen(-balance)}` : formatYen(balance));
+  // 使えるお金 ＝ 日々の予算（予算がないときは 収入 − 固定費）。固定費はここに入れない
+  const plan = planFor(month);
+  const v = plan.variable;
+  const inc = plan.income;
+  $('#hero-label').replaceChildren(h('span', { id: 'hero-month', text: monthLabel(month).replace(/^\d+年/, '') }), plan.hasBudgets ? 'の目標予算の残り' : 'に使えるお金の残り');
+  setMoney($('#hero-balance'), v.left < 0 ? `−${formatYen(-v.left)}` : formatYen(v.left));
   $('#hero-income').textContent = formatYen(inc.amount);
   $('#hero-income-k').textContent = inc.estimated ? '収入（見込み）' : '収入';
-  $('#hero-expense').textContent = formatYen(s.expense);
+  $('#hero-fixed').textContent = formatYen(plan.fixed.total);
+  $('#hero-expense').textContent = formatYen(v.spent);
   const meter = $('#hero-meter');
   const note = $('#hero-note');
-  if (inc.amount > 0) {
-    const pct = Math.round((s.expense / inc.amount) * 100);
-    const base = inc.estimated ? '手取りの見込み' : '収入';
+  if (v.limit > 0) {
+    const pct = Math.round(v.ratio * 100);
     meter.style.width = `${Math.min(100, pct)}%`;
-    meter.classList.toggle('over', pct > 100);
-    note.textContent = pct > 100
-      ? `${base}より ${formatYen(s.expense - inc.amount)} 多く使っています`
-      : `${base}の ${pct}% を使いました`;
+    meter.classList.toggle('over', v.left < 0);
+    const parts = [v.left < 0 ? `${formatYen(-v.left)} 使いすぎています` : `${pct}% を使いました`];
+    if (v.perDay) parts.push(`あと${v.daysLeft}日・1日あたり ${formatYen(v.perDay)}`);
+    const over = v.rows.filter((r) => r.level === 'over').map((r) => r.category);
+    if (over.length) parts.push(`${over.join('・')}がオーバー`);
+    note.textContent = parts.join('。');
   } else {
-    meter.style.width = s.expense ? '100%' : '0%';
+    meter.style.width = v.spent ? '100%' : '0%';
     meter.classList.remove('over');
-    note.textContent = s.count ? '今月の収入はまだ記録されていません' : '今月の記録はまだありません';
+    note.textContent = s.count ? '収入を記録するか、はじめの設定で月収を入れると、使えるお金がわかります' : '今月の記録はまだありません';
   }
   renderHomeBudget(month);
   const recent = recentEntries(state.entries, 5);
@@ -317,28 +385,15 @@ function renderHome() {
 }
 
 function renderHomeBudget(month) {
+  const plan = planFor(month);
   const card = $('#home-budget');
-  const b = budgetStatus(state.entries, month, state.budgets, todayISO());
-  card.hidden = !b.totalLimit;
-  if (!b.totalLimit) return;
-  const lv = `lv-${b.level}`;
-  const left = $('#home-budget-left');
-  left.textContent = b.totalLeft >= 0 ? `残り ${formatYen(b.totalLeft)}` : `${formatYen(-b.totalLeft)} オーバー`;
-  left.className = `bm-left ${b.level === 'ok' ? '' : lv}`;
-  const meter = $('#home-budget-meter');
-  meter.style.width = `${Math.min(100, b.ratio * 100)}%`;
-  meter.className = b.level === 'ok' ? '' : lv;
-  const over = b.rows.filter((r) => r.level === 'over').map((r) => r.category);
-  const warn = b.rows.filter((r) => r.level === 'warn').map((r) => r.category);
-  const parts = [`予算 ${formatYen(b.totalLimit)} のうち ${Math.round(b.ratio * 100)}% を使いました`];
-  if (over.length) parts.push(`${over.join('・')}がオーバー`);
-  else if (warn.length) parts.push(`${warn.join('・')}が残りわずか`);
-  else if (b.perDay) parts.push(`1日あたり ${formatYen(b.perDay)} まで`);
-  $('#home-budget-note').textContent = parts.join('。');
+  card.hidden = !(plan.income.amount > 0 || state.recurring.length || plan.hasBudgets);
+  if (card.hidden) return;
+  $('#home-buckets').replaceChildren(...bucketNodes(plan));
 }
 
 // ---------- 予算 ----------
-function renderBudgetRing(b) {
+function renderBudgetRing(b, startDay = 1) {
   const svg = $('#budget-ring');
   const r = 50;
   const c = 2 * Math.PI * r;
@@ -348,8 +403,9 @@ function renderBudgetRing(b) {
   const color = b.level === 'over' ? 'var(--over)' : b.level === 'warn' ? 'var(--warn)' : 'var(--pos)';
   // 内側の細い輪：今月の経過日数（ペースの目安）
   const today = todayISO();
+  const dim = daysInMonth(state.month);
   const elapsed = monthOf(today) === state.month
-    ? Number(today.slice(8, 10)) / daysInMonth(state.month)
+    ? Math.max(0, Number(today.slice(8, 10)) - startDay + 1) / (dim - startDay + 1)
     : (state.month < monthOf(today) ? 1 : 0);
   const ring = svgEl('circle', { cx: 60, cy: 60, r, 'stroke-dasharray': `${used} ${c}` });
   ring.style.stroke = color;
@@ -380,27 +436,39 @@ function renderBudget() {
   own.textContent = hasPreset ? '自分で決める' : '予算を決める';
   $('#preset-again').hidden = !has || editing || !hasPreset;
   if (hasPreset) renderPresetNotes();
+  const plan = planFor(state.month);
+  $('#buckets-wrap').hidden = editing;
+  $('#fixed-wrap').hidden = editing;
+  if (!editing) {
+    $('#budget-buckets').replaceChildren(...bucketNodes(plan));
+    renderFixedList(plan);
+  }
   if (editing) { renderBudgetForm(); $('#unbudgeted-wrap').hidden = true; return; }
   if (!has) { $('#unbudgeted-wrap').hidden = true; return; }
 
-  const b = budgetStatus(state.entries, state.month, state.budgets, todayISO());
-  renderBudgetRing(b);
+  const v = plan.variable;
+  renderBudgetRing(v, v.startDay);
   const pct = $('#budget-pct');
-  pct.replaceChildren(String(Math.round(b.ratio * 100)), h('span', { class: 'ring-pct', text: '%' }));
-  pct.className = b.level === 'ok' ? '' : `lv-${b.level}`;
-  $('#budget-left').textContent = b.totalLeft >= 0 ? `残り ${formatYen(b.totalLeft)}` : `${formatYen(-b.totalLeft)} オーバー`;
-  $('#budget-total').textContent = formatYen(b.totalLimit);
-  $('#budget-spent').textContent = formatYen(b.totalSpent);
+  pct.replaceChildren(String(Math.round(v.ratio * 100)), h('span', { class: 'ring-pct', text: '%' }));
+  pct.className = v.level === 'ok' ? '' : `lv-${v.level}`;
+  $('#budget-left').textContent = v.left >= 0 ? `残り ${formatYen(v.left)}` : `${formatYen(-v.left)} オーバー`;
+  $('#budget-total').textContent = formatYen(v.limit);
+  $('#budget-spent').textContent = formatYen(v.spent);
   const perday = $('#budget-perday');
-  if (b.daysLeft && b.totalLeft > 0) {
-    perday.replaceChildren('あと', h('strong', { text: `${b.daysLeft}日` }), '。1日あたり ', h('strong', { text: formatYen(b.perDay) }), ' まで使えます');
-  } else if (b.totalLeft < 0) {
-    perday.textContent = `予算を${formatYen(-b.totalLeft)}超えています`;
+  if (v.daysLeft && v.left > 0) {
+    perday.replaceChildren('あと', h('strong', { text: `${v.daysLeft}日` }), '。1日あたり ', h('strong', { text: formatYen(v.perDay) }), ' まで使えます');
+  } else if (v.left < 0) {
+    perday.textContent = `目標予算を${formatYen(-v.left)}超えています`;
   } else {
     perday.textContent = '';
   }
+  const pr = $('#budget-prorate');
+  pr.hidden = !v.prorated;
+  if (v.prorated) {
+    pr.textContent = `${Number(state.month.slice(5))}月は${v.startDay}日から使い始めたので、目標予算は残りの日数の分（1か月分 ${formatYen(v.fullLimit)} のうち ${formatYen(v.limit)}）にしています。`;
+  }
 
-  const rows = [...b.rows].sort((x, y) => y.ratio - x.ratio);
+  const rows = [...v.rows].sort((x, y) => y.ratio - x.ratio);
   $('#budget-list').replaceChildren(...rows.map((r) => {
     const fill = h('span', { class: r.level === 'ok' ? '' : `lv-${r.level}` });
     fill.style.width = `${Math.min(100, r.ratio * 100)}%`;
@@ -420,13 +488,143 @@ function renderBudget() {
         bar));
   }));
 
-  $('#unbudgeted-wrap').hidden = !b.unbudgeted.length;
-  $('#unbudgeted-list').replaceChildren(...b.unbudgeted.map(({ category, amount }) => h('li', {},
+  $('#unbudgeted-wrap').hidden = !v.unbudgeted.length;
+  $('#unbudgeted-list').replaceChildren(...v.unbudgeted.map(({ category, amount }) => h('li', {},
     h('div', { class: 'row' },
       categoryBadge(category, 'expense'),
       h('span', { class: 'row-main' }, h('span', { class: 'row-title', text: category })),
       h('span', { class: 'row-amt', text: formatYen(amount) })))));
 }
+
+// ---------- 固定費のリストと編集 ----------
+const STATUS = { paid: ['支払いずみ', 'st-paid'], upcoming: ['これから', 'st-upcoming'], next: ['来月から', 'st-next'], unpaid: ['記録なし', 'st-unpaid'] };
+
+function renderFixedList(plan) {
+  const byId = new Map(plan.fixed.items.map((i) => [i.id, i]));
+  const list = $('#fixed-list');
+  if (!state.recurring.length) {
+    list.replaceChildren(h('li', {}, h('p', { class: 'empty', text: '固定費はまだありません。「＋ 追加」から入れられます' })));
+    return;
+  }
+  const rules = [...state.recurring].sort((a, b) => a.day - b.day);
+  list.replaceChildren(...rules.map((r) => {
+    const it = byId.get(r.id);
+    const st = it ? STATUS[it.status] : null;
+    return h('li', {},
+      h('button', { type: 'button', class: 'row row-btn fixed-row', 'data-rule': r.id, onclick: () => openFixedDialog(r.id) },
+        categoryBadge(r.category, 'expense'),
+        h('span', { class: 'row-main' },
+          h('span', { class: 'row-title' }, r.name,
+            r.kind === 'sub' ? h('span', { class: 'tag st-sub', text: 'サブスク' }) : null,
+            st ? h('span', { class: `tag ${st[1]}`, text: st[0] }) : null),
+          h('span', { class: 'row-sub', text: `毎月${r.day >= 31 ? '月末' : `${r.day}日`}・${r.category}${r.active ? '' : '・自動で記録しない'}` })),
+        h('span', { class: 'row-amt', text: formatYen(it ? it.amount : r.amount) })));
+  }));
+}
+
+const fixedEdit = { id: null, fromBudget: null };
+
+function openFixedDialog(id = null, preset = null) {
+  const r = id ? state.recurring.find((x) => x.id === id) : null;
+  fixedEdit.id = r ? r.id : null;
+  fixedEdit.fromBudget = preset && preset.fromBudget ? preset.fromBudget : null;
+  const d = r || { name: '', amount: '', day: 27, category: 'その他', kind: 'fixed', active: true, ...(preset || {}) };
+  $('#fixed-title').textContent = r ? '固定費を直す' : '固定費を追加';
+  $('#fd-name').value = d.name || '';
+  $('#fd-amount').value = d.amount ? String(d.amount) : '';
+  $('#fd-day').value = String(d.day || 27);
+  $('#fd-kind').value = d.kind || 'fixed';
+  const cats = [...state.categories.expense];
+  if (d.category && !cats.includes(d.category)) cats.push(d.category);
+  if (!cats.includes('サブスク')) cats.push('サブスク');
+  $('#fd-cat').replaceChildren(...cats.map((c) => h('option', { value: c, text: c })));
+  $('#fd-cat').value = d.category || 'その他';
+  $('#fd-auto').checked = d.active !== false;
+  $('#fd-error').textContent = '';
+  $('#fd-move').hidden = !r;
+  $('#fd-delete').hidden = !r;
+  $('#fixed-dialog').showModal();
+}
+
+function closeFixedDialog() {
+  const dlg = $('#fixed-dialog');
+  if (dlg.open) dlg.close();
+}
+
+async function saveRules(rules) {
+  state.recurring = rules;
+  await db.setMeta('recurring', rules);
+}
+
+async function saveFixed(ev) {
+  ev.preventDefault();
+  const amount = parseAmount($('#fd-amount').value);
+  const day = intOrNull($('#fd-day').value, 1, 31);
+  if (!amount || amount < 1) { $('#fd-error').textContent = '金額を数字で入れてください'; return; }
+  if (day == null) { $('#fd-error').textContent = '日は1〜31で入れてください'; return; }
+  const category = $('#fd-cat').value || 'その他';
+  const draft = {
+    id: fixedEdit.id || newRuleId(),
+    kind: $('#fd-kind').value in RULE_KINDS ? $('#fd-kind').value : 'fixed',
+    name: $('#fd-name').value.trim().slice(0, 40) || category,
+    amount, day, category, active: $('#fd-auto').checked,
+  };
+  await saveRules(upsertRule(state.recurring, draft, todayISO()));
+  if (!state.categories.expense.includes(category)) {
+    state.categories.expense.push(category);
+    await db.setMeta('categories', state.categories);
+  }
+  // 目標予算から移したときは、そのカテゴリの目標予算を外す
+  if (fixedEdit.fromBudget && state.budgets[fixedEdit.fromBudget]) {
+    const rest = { ...state.budgets };
+    delete rest[fixedEdit.fromBudget];
+    state.budgets = rest;
+    await db.setMeta('budgets', rest);
+    state.budgetEditing = false;
+  }
+  const added = await runRecurring();
+  closeFixedDialog();
+  setType(state.type);
+  toast(`${draft.name}を固定費に${fixedEdit.id ? '保存' : '追加'}しました${added ? `（${added}件記録）` : ''}`);
+  render();
+}
+
+async function deleteFixed() {
+  const r = state.recurring.find((x) => x.id === fixedEdit.id);
+  if (!r) return;
+  closeFixedDialog();
+  const ok = await confirmDialog({
+    title: `${r.name}を固定費から消しますか？`,
+    message: 'これからは記録しません。これまでの記録はそのまま残ります。',
+    ok: '消す',
+    danger: true,
+  });
+  if (!ok) return;
+  await saveRules(state.recurring.filter((x) => x.id !== r.id));
+  toast(`${r.name}を固定費から消しました`);
+  render();
+}
+
+// 固定費を目標予算に移す（例：外食がだいたい決まっていたけれど、おさえる目標にしたい）
+async function moveFixedToBudget() {
+  const r = state.recurring.find((x) => x.id === fixedEdit.id);
+  if (!r) return;
+  closeFixedDialog();
+  const ok = await confirmDialog({
+    title: `${r.name}を目標予算に移しますか？`,
+    message: `固定費から外して、${r.category}の目標予算に ${formatYen(r.amount)} を足します。これからは自動で記録しません。`,
+    ok: '移す',
+  });
+  if (!ok) return;
+  await saveRules(state.recurring.filter((x) => x.id !== r.id));
+  const next = { ...state.budgets, [r.category]: (state.budgets[r.category] || 0) + r.amount };
+  state.budgets = cleanBudgets(next);
+  await db.setMeta('budgets', state.budgets);
+  toast(`${r.name}を目標予算（${r.category}）に移しました`);
+  render();
+}
+
+const ruleTotal = () => state.recurring.reduce((a, r) => a + r.amount, 0);
 
 function renderBudgetForm() {
   const cats = [...state.categories.expense];
@@ -441,7 +639,8 @@ function renderBudgetForm() {
     return h('li', {},
       h('div', { class: 'binput' },
         categoryBadge(c, 'expense'),
-        h('label', { for: `budget-in-${i}`, text: c }),
+        h('label', { for: `budget-in-${i}` }, c,
+          h('button', { type: 'button', class: 'to-fixed', text: '固定費へ', onclick: () => openFixedDialog(null, { name: c, category: c, amount: parseAmount(input.value) || '', fromBudget: c }) })),
         h('span', { class: 'yen-in' }, h('span', { text: '¥' }), input)));
   }));
   updateBudgetFormTotal();
@@ -450,6 +649,15 @@ function renderBudgetForm() {
 function updateBudgetFormTotal() {
   const total = $$('#budget-inputs input').reduce((sum, el) => sum + (parseAmount(el.value) || 0), 0);
   $('#budget-form-total').textContent = formatYen(total);
+  const income = planFor(state.month).income.amount;
+  const el = $('#budget-form-save');
+  if (income > 0) {
+    const save = income - ruleTotal() - total;
+    el.textContent = `収入 ${formatYen(income)} − 固定費 ${formatYen(ruleTotal())} − 目標予算 ${formatYen(total)} ＝ 貯金 ${save < 0 ? `−${formatYen(-save)}` : formatYen(save)}`;
+    el.classList.toggle('neg', save < 0);
+  } else {
+    el.textContent = '';
+  }
 }
 
 async function saveBudgets(ev) {
@@ -465,7 +673,7 @@ async function saveBudgets(ev) {
   await db.setMeta('budgets', clean);
   state.budgets = clean;
   state.budgetEditing = false;
-  toast(Object.keys(clean).length ? '予算を保存しました' : '予算をすべて外しました');
+  toast(Object.keys(clean).length ? '目標予算を保存しました' : '目標予算をすべて外しました');
   render();
 }
 
@@ -895,7 +1103,9 @@ async function importBackupText(text, label) {
   if (!ok) return;
   const profile = data.profile !== undefined ? cleanProfile(data.profile) : undefined;
   const recurring = data.recurring !== undefined ? cleanRecurring(data.recurring) : undefined;
-  await db.replaceAll(data.entries, data.categories, data.budgets, { profile, recurring });
+  // 古いバックアップの予算は固定費の分を含むので、目標予算だけにする
+  if (data.budgetMode !== 'targets') data.budgets = toTargetBudgets(data.budgets, recurring || state.recurring);
+  await db.replaceAll(data.entries, data.categories, data.budgets, { profile, recurring, budgetMode: 'targets' });
   state.entries = data.entries;
   state.categories = data.categories;
   state.budgets = data.budgets;
@@ -957,7 +1167,7 @@ function openSetup(fromSettings = false) {
     age: state.profile.age ?? '',
     rent: rent ? { id: rent.id, amount: rent.amount, day: rent.day } : { id: null, amount: '', day: 27 },
     fixed: state.recurring.filter((r) => r.kind !== 'rent')
-      .map((r) => ({ id: r.id, name: r.name, amount: r.amount, category: r.category, day: r.day })),
+      .map((r) => ({ id: r.id, kind: r.kind, name: r.name, amount: r.amount, category: r.category, day: r.day })),
     makeRecurring: state.recurring.length ? state.recurring.some((r) => r.active) : true,
     makeBudgets: true,
     budgets: null,
@@ -976,7 +1186,7 @@ async function skipSetup() {
 function fixedList(d) {
   const list = [];
   if (d.rent.amount > 0) list.push({ id: d.rent.id, kind: 'rent', name: '家賃', amount: d.rent.amount, category: '住居', day: d.rent.day });
-  for (const f of d.fixed) if (f.amount > 0) list.push({ ...f, kind: 'fixed' });
+  for (const f of d.fixed) if (f.amount > 0) list.push({ ...f, kind: f.kind === 'sub' ? 'sub' : 'fixed' });
   return list;
 }
 
@@ -1033,7 +1243,8 @@ function setupGo(delta) {
   setup.step = Math.max(0, Math.min(SETUP_LAST, setup.step + delta));
   if (setup.step === SETUP_LAST) {
     const d = setup.draft;
-    d.budgets = suggestBudgets(Number(d.salary) || 0, fixedList(d)).budgets;
+    // いまの目標予算があればそれを、なければ提案を出す
+    if (!d.budgets) d.budgets = Object.keys(state.budgets).length ? { ...state.budgets } : suggestBudgets(Number(d.salary) || 0, fixedList(d)).budgets;
   }
   renderSetup();
   window.scrollTo(0, 0);
@@ -1100,28 +1311,23 @@ function setupStepNodes() {
           h('label', { class: 'field' }, h('span', { class: 'label', text: '金額' }), yenInput(`fx-amount-${i}`, f.amount)),
           h('label', { class: 'field' }, h('span', { class: 'label', text: '毎月の日' }), dayInput(`fx-day-${i}`, f.day)),
           h('label', { class: 'field full' }, h('span', { class: 'label', text: 'カテゴリ' }), categorySelect(`fx-cat-${i}`, f.category)))));
-      const add = (name, category) => { collectStep(); d.fixed.push({ id: null, name, amount: '', category, day: 27 }); renderSetup(); };
+      const add = (name, category, kind = 'fixed') => { collectStep(); d.fixed.push({ id: null, kind, name, amount: '', category, day: 27 }); renderSetup(); };
       return [
         h('h1', { text: 'ほかの固定費は？' }),
-        h('p', { class: 'setup-lead', text: '光熱費、スマホ、サブスク、分割払いなど、毎月だいたい決まって出ていくお金です。金額が毎月少し変わるものは、だいたいの金額でかまいません。' }),
+        h('p', { class: 'setup-lead', text: '電気・ガス・水道、スマホ、サブスク、分割払いなど、手が出せない毎月のお金です。金額が毎月少し変わるものは、だいたいの金額でかまいません。あとから予算の画面で直せます。' }),
         h('div', { class: 'fixed-list' }, ...items),
         h('div', { class: 'chips' },
           ...FIXED_SUGGESTIONS.filter(([n]) => !d.fixed.some((f) => f.name === n))
-            .map(([n, c]) => h('button', { type: 'button', class: 'chip', text: `＋ ${n}`, onclick: () => add(n, c) })),
+            .map(([n, c, k]) => h('button', { type: 'button', class: 'chip', text: `＋ ${n}`, onclick: () => add(n, c, k) })),
           h('button', { type: 'button', class: 'chip', text: '＋ 自分で追加', onclick: () => add('', 'その他') })),
       ];
     }
     default: {
       const list = fixedList(d);
-      const fixedTotal = list.reduce((a, f) => a + f.amount, 0);
-      const free = Math.max(0, salary - fixedTotal);
-      const rows = [
-        ['手取りの月収', salary ? formatYen(salary) : '—'],
-        ['毎月の固定費', `${formatYen(fixedTotal)}（${list.length}件）`],
-      ];
       const budgetInputs = Object.entries(d.budgets || {}).map(([cat, v], i) => {
-        const input = h('input', { id: `su-b-${i}`, inputmode: 'numeric', 'data-cat': cat, 'aria-label': `${cat}の予算（円）` });
+        const input = h('input', { id: `su-b-${i}`, inputmode: 'numeric', 'data-cat': cat, 'aria-label': `${cat}の目標予算（円）` });
         input.value = v ? String(v) : '';
+        input.addEventListener('input', () => updateSetupBuckets());
         return h('li', {}, h('div', { class: 'binput' }, categoryBadge(cat, 'expense'), h('label', { for: `su-b-${i}`, text: cat }),
           h('span', { class: 'yen-in' }, h('span', { text: '¥' }), input)));
       });
@@ -1131,26 +1337,49 @@ function setupStepNodes() {
       budgetBox.checked = d.makeBudgets !== false;
       const draftWrap = h('ul', { id: 'su-budget-list', class: 'list card budget-draft' }, ...budgetInputs);
       draftWrap.hidden = !budgetBox.checked || !budgetInputs.length;
-      budgetBox.addEventListener('change', () => { draftWrap.hidden = !budgetBox.checked || !budgetInputs.length; });
+      budgetBox.addEventListener('change', () => { draftWrap.hidden = !budgetBox.checked || !budgetInputs.length; updateSetupBuckets(); });
       const today = todayISO();
       const thisMonth = list.filter((f) => firstMonthFor(f.day, today) === monthOf(today)).length;
       return [
-        h('h1', { text: 'この内容でよいですか？' }),
-        h('div', { class: 'card group sum-list' },
-          ...rows.map(([k, v]) => h('div', { class: 'group-row' }, h('span', { text: k }), h('strong', { text: v }))),
-          h('div', { class: 'group-row total' }, h('span', { text: '自由に使えるお金' }), h('strong', { text: salary ? formatYen(free) : '—' })),
-          salary ? h('div', { class: 'group-row' }, h('span', { text: `貯金の目安（${Math.round(SAVINGS_RATE * 100)}%）` }), h('strong', { text: formatYen(Math.round((free * SAVINGS_RATE) / 1000) * 1000) })) : null),
+        h('h1', { text: '毎月のお金を3つに分けます' }),
+        h('p', { class: 'setup-lead', text: `手取り ${salary ? formatYen(salary) : '（未入力）'} を、手が出せない固定費・おさえる目標予算・残す貯金に分けます。目標予算の金額は下で直せます。` }),
+        h('div', { class: 'card buckets-card su-buckets' }, h('div', { id: 'su-buckets', class: 'buckets' })),
+        h('h2', {}, '固定費 ', h('small', { text: `手が出せないお金・${list.length}件` })),
+        h('ul', { class: 'card su-fixed' }, ...(list.length
+          ? list.map((f) => h('li', {}, h('span', { text: f.name }), h('strong', { text: formatYen(f.amount) })))
+          : [h('li', {}, h('span', { class: 'muted', text: 'なし（あとから予算の画面で足せます）' }))])),
+        h('h2', {}, '目標予算 ', h('small', { text: 'おさえるお金・こえないようにする上限' })),
+        draftWrap,
         h('div', { class: 'card group' },
           h('label', { class: 'check-row', for: 'su-recurring' }, recurringBox,
             h('span', {}, h('b', { text: '固定費を毎月自動で記録する' }),
               h('small', { text: `それぞれの日に、アプリを開いたとき記録します。今月は、まだ日付が来ていない${thisMonth}件だけ記録します（すでに過ぎたものは来月から）。` }))),
           h('label', { class: 'check-row', for: 'su-budgets' }, budgetBox,
-            h('span', {}, h('b', { text: '予算をこの内容で作る' }),
-              h('small', { text: `固定費はそのカテゴリの予算に、残りは貯金の分を除いて日々のカテゴリに分けました。金額は下で直せます。${Object.keys(state.budgets).length ? 'いまの予算は置き換わります。' : ''}` })))),
-        draftWrap,
+            h('span', {}, h('b', { text: '目標予算をこの内容で保存する' }),
+              h('small', { text: `貯金に${Math.round(SAVINGS_RATE * 100)}%ほど残るように分けた目安です。${Object.keys(state.budgets).length ? 'いまの目標予算は置き換わります。' : ''}` })))),
       ];
     }
   }
+}
+
+// 最後の画面の「3つのお金」を、入力に合わせて描き直す
+function updateSetupBuckets() {
+  const box = $('#su-buckets');
+  const d = setup.draft;
+  if (!box || !d) return;
+  const salary = Number(d.salary) || 0;
+  const fixed = fixedList(d).reduce((a, f) => a + f.amount, 0);
+  const on = $('#su-budgets') ? $('#su-budgets').checked : true;
+  const target = on ? $$('#su-budget-list input').reduce((a, el) => a + (parseAmount(el.value) || 0), 0) : 0;
+  const save = salary - fixed - target;
+  box.replaceChildren(
+    salary ? bucketBar({ income: salary, fixed, target }) : null,
+    bucketRow('b-fixed', '固定費', '手が出せない', formatYen(fixed), ''),
+    bucketRow('b-target', '目標予算', 'おさえる', on ? formatYen(target) : '—', on ? '' : '目標予算は作りません'),
+    bucketRow('b-save', '貯金', '残す', salary && on ? (save < 0 ? `−${formatYen(-save)}` : formatYen(save)) : '—',
+      salary ? (save < 0 && on ? '固定費と目標予算が手取りより多くなっています' : '手取り − 固定費 − 目標予算') : '手取りの月収を入れると計算します',
+      save < 0 && on ? 'neg' : '', save < 0 && on ? 'neg' : ''),
+  );
 }
 
 function renderSetup() {
@@ -1170,6 +1399,7 @@ function renderSetup() {
     h('div', { class: `setup-actions${first ? ' single' : ''}` }, first ? null : back, next),
     h('button', { type: 'button', id: 'setup-skip', class: 'link setup-skip', text: state.profile.setupDone ? 'やめる' : 'あとで設定する', onclick: () => (state.profile.setupDone ? showView('settings') : skipSetup()) }),
   );
+  if (last) updateSetupBuckets();
 }
 
 async function finishSetup() {
@@ -1191,6 +1421,7 @@ async function finishSetup() {
   }));
   state.profile = cleanProfile({
     name: d.name, salary: d.salary === '' ? null : Number(d.salary), age: d.age === '' ? null : Number(d.age), setupDone: true,
+    setupDate: state.profile.setupDate || today,
   });
   state.recurring = rules;
   // 固定費のカテゴリが一覧になければ足す
@@ -1358,6 +1589,7 @@ function backupPayload() {
     entries: state.entries,
     categories: state.categories,
     budgets: state.budgets,
+    budgetMode: 'targets',
     profile: state.profile,
     recurring: state.recurring,
   };
@@ -1502,6 +1734,12 @@ function bind() {
   $('#import-btn').addEventListener('click', () => $('#import-file').click());
   $('#csv-btn').addEventListener('click', exportCsv);
   $('#setup-open').addEventListener('click', () => openSetup(true));
+  $('#update-btn').addEventListener('click', checkForUpdate);
+  $('#fixed-add').addEventListener('click', () => openFixedDialog());
+  $('#fixed-form').addEventListener('submit', saveFixed);
+  $('#fd-cancel').addEventListener('click', closeFixedDialog);
+  $('#fd-delete').addEventListener('click', deleteFixed);
+  $('#fd-move').addEventListener('click', moveFixedToBudget);
   $('#pdf-btn').addEventListener('click', exportPdf);
   for (const b of $$('[data-drive-connect]')) b.addEventListener('click', connectDrive);
   $('#drive-now').addEventListener('click', () => runDriveBackup());
@@ -1513,6 +1751,42 @@ function bind() {
     ev.target.value = '';
     await importBackup(f);
   });
+}
+
+// 新しい版を確かめて、あればすぐ切り替える（記録や設定はIndexedDBにあるので消えない）
+async function checkForUpdate() {
+  const btn = $('#update-btn');
+  if (!('serviceWorker' in navigator) || !navigator.serviceWorker.getRegistration) {
+    toast('この画面ではアップデートを確認できません');
+    return;
+  }
+  btn.disabled = true;
+  btn.textContent = '確認しています…';
+  try {
+    const reg = await navigator.serviceWorker.getRegistration();
+    if (!reg) { toast('この画面ではアップデートを確認できません'); return; }
+    await reg.update();
+    let worker = reg.waiting;
+    if (!worker && reg.installing) {
+      const w = reg.installing;
+      worker = await new Promise((resolve) => {
+        const done = () => resolve(w.state === 'installed' ? w : null);
+        w.addEventListener('statechange', () => { if (w.state === 'installed' || w.state === 'redundant') done(); });
+        setTimeout(() => resolve(reg.waiting || null), 15000);
+      });
+    }
+    if (worker) {
+      toast('新しい版に切り替えています…');
+      worker.postMessage('skipWaiting');
+    } else {
+      toast(`最新の版です（v${APP_VERSION}）`);
+    }
+  } catch {
+    toast('確認できませんでした。インターネットにつながっているか確かめてください');
+  } finally {
+    btn.disabled = false;
+    btn.textContent = 'アップデートを確認';
+  }
 }
 
 function registerServiceWorker() {
@@ -1557,6 +1831,14 @@ async function init() {
     state.profile = cleanProfile(profile);
     state.recurring = cleanRecurring(recurring);
   } catch { /* なくても使える */ }
+  // 1.7.0までの予算には固定費の分も入っていたので、目標予算だけにする（1回だけ）
+  try {
+    if ((await db.getMeta('budgetMode')) !== 'targets') {
+      state.budgets = toTargetBudgets(state.budgets, state.recurring);
+      await db.setMeta('budgets', state.budgets);
+      await db.setMeta('budgetMode', 'targets');
+    }
+  } catch { /* 次に開いたときにやり直す */ }
   let added = 0;
   try { added = await runRecurring(); } catch { /* 固定費の記録に失敗してもアプリは使える */ }
   try { await loadDrive(); } catch { /* ドライブの設定がなくてもアプリは使える */ }

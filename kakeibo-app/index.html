@@ -31,7 +31,7 @@
       <header class="hero">
         <div class="hero-in">
           <p id="hero-greet" class="hero-greet" hidden></p>
-          <p class="hero-label"><span id="hero-month"></span>の残り</p>
+          <p class="hero-label" id="hero-label"><span id="hero-month"></span>の残り</p>
           <p id="hero-balance" class="hero-balance">¥0</p>
           <div class="hero-row">
             <div class="hero-stat">
@@ -40,8 +40,13 @@
               <strong id="hero-income">¥0</strong>
             </div>
             <div class="hero-stat">
+              <span class="dot dot-fixed"></span>
+              <span class="hero-k">固定費</span>
+              <strong id="hero-fixed">¥0</strong>
+            </div>
+            <div class="hero-stat">
               <span class="dot dot-out"></span>
-              <span class="hero-k">支出</span>
+              <span class="hero-k">使った</span>
               <strong id="hero-expense">¥0</strong>
             </div>
           </div>
@@ -97,13 +102,12 @@
           <button type="button" class="link" data-go="settings">バックアップする</button>
         </div>
 
-        <button type="button" id="home-budget" class="card budget-mini" data-go="budget" hidden>
+        <button type="button" id="home-budget" class="card buckets-card" data-go="budget" hidden>
           <span class="bm-head">
-            <span class="bm-title">今月の予算</span>
-            <span id="home-budget-left" class="bm-left"></span>
+            <span class="bm-title">今月のお金の分け方</span>
+            <span class="bm-more" aria-hidden="true">予算へ ›</span>
           </span>
-          <span class="meter-light" aria-hidden="true"><span id="home-budget-meter"></span></span>
-          <span id="home-budget-note" class="bm-note"></span>
+          <span id="home-buckets" class="buckets"></span>
         </button>
 
         <div class="section-head">
@@ -145,9 +149,14 @@
         </div>
       </header>
       <div class="pad">
+        <div id="buckets-wrap" class="card buckets-card" hidden>
+          <span class="bm-head"><span class="bm-title">今月のお金の分け方</span></span>
+          <div id="budget-buckets" class="buckets"></div>
+        </div>
+
         <div id="budget-empty" class="card budget-empty" hidden>
-          <h2>カテゴリごとに上限を決めましょう</h2>
-          <p class="muted">食費は月5万円まで、のように決めておくと、あといくら使えるかがすぐにわかります。</p>
+          <h2>目標予算を決めましょう</h2>
+          <p class="muted">食費は月5万円まで、のように、おさえたいお金の上限を決めておくと、あといくら使えるかがすぐにわかります。家賃などの固定費はここに入れません。</p>
           <button type="button" class="btn primary" data-preset>おすすめ予算を入れる</button>
           <p class="preset-note muted small" data-preset-note></p>
           <button type="button" class="btn ghost" data-budget-edit>自分で決める</button>
@@ -163,34 +172,45 @@
             </div>
           </div>
           <div class="sum-pair">
-            <div><span>予算</span><strong id="budget-total">¥0</strong></div>
+            <div><span>目標予算</span><strong id="budget-total">¥0</strong></div>
             <div><span>使った金額</span><strong id="budget-spent">¥0</strong></div>
           </div>
           <p id="budget-perday" class="perday"></p>
+          <p id="budget-prorate" class="muted small prorate" hidden></p>
         </div>
 
         <div class="section-head" id="budget-list-head">
-          <h2>カテゴリ別</h2>
+          <h2>目標予算 <small>おさえるお金</small></h2>
           <button type="button" class="link" data-budget-edit>編集</button>
         </div>
         <ul id="budget-list" class="list card"></ul>
 
         <div id="unbudgeted-wrap" hidden>
-          <h2>予算を決めていない支出</h2>
+          <h2>目標予算のないカテゴリの支出</h2>
           <ul id="unbudgeted-list" class="list card"></ul>
+        </div>
+
+        <div id="fixed-wrap" hidden>
+          <div class="section-head">
+            <h2>固定費 <small>手が出せないお金</small></h2>
+            <button type="button" class="link" id="fixed-add">＋ 追加</button>
+          </div>
+          <ul id="fixed-list" class="list card"></ul>
+          <p class="muted small note">家賃・光熱費・スマホ・サブスクなど。毎月自動で記録し、使えるお金や「1日あたり」には入れません。タップすると金額や日を直したり、解約したものを消したりできます。</p>
         </div>
 
         <button type="button" id="preset-again" class="btn ghost preset-again" data-preset hidden>おすすめ予算を入れ直す</button>
 
         <form id="budget-form" class="card budget-form" autocomplete="off" hidden>
           <div class="sheet-head">
-            <h2>毎月の予算</h2>
+            <h2>目標予算</h2>
             <button type="button" id="budget-cancel" class="link">やめる</button>
           </div>
-          <p class="muted small">空欄のカテゴリは予算なしになります。予算は毎月同じ金額です。</p>
+          <p class="muted small">食費や交際費など、おさえたいお金の毎月の上限です。空欄のカテゴリは目標なしになります。家賃などの固定費はここではなく「固定費」に入れます（「固定費へ」で移せます）。</p>
           <button type="button" id="preset-fill" class="link preset-fill">おすすめの金額を入れる</button>
           <ul id="budget-inputs" class="list"></ul>
           <p class="budget-sum">合計 <strong id="budget-form-total">¥0</strong></p>
+          <p class="budget-save muted small" id="budget-form-save"></p>
           <button type="submit" class="btn primary">保存する</button>
         </form>
       </div>
@@ -312,7 +332,13 @@
           </form>
         </div>
 
-        <p class="muted small center">家計簿 v<span id="app-version"></span> ・ データは外部に送信されません</p>
+        <h2>アプリ</h2>
+        <div class="card group">
+          <div class="group-row"><span>いまの版</span><strong>v<span id="app-version"></span></strong></div>
+          <button type="button" id="update-btn" class="group-row action">アップデートを確認</button>
+        </div>
+        <p class="muted small note">新しい版があれば、その場で切り替えます。記録や設定は消えません。</p>
+        <p class="muted small center">家計簿 ・ 記録はこのiPhoneの中だけに保存されます</p>
       </div>
     </section>
   </main>
@@ -363,6 +389,29 @@
       <div class="dlg-actions">
         <button type="button" id="confirm-cancel" class="btn ghost">やめる</button>
         <button type="submit" id="confirm-ok" class="btn primary">OK</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="fixed-dialog">
+    <form id="fixed-form" autocomplete="off">
+      <h3 id="fixed-title">固定費</h3>
+      <label class="field"><span class="label">名前</span><input id="fd-name" maxlength="40" placeholder="例：電気代"></label>
+      <div class="fixed-grid">
+        <label class="field"><span class="label">毎月の金額</span><span class="yen-field"><span>¥</span><input id="fd-amount" inputmode="numeric" placeholder="0"></span></label>
+        <label class="field"><span class="label">毎月の日（1〜31）</span><input id="fd-day" inputmode="numeric" placeholder="27"></label>
+        <label class="field"><span class="label">種類</span><select id="fd-kind"><option value="fixed">固定費</option><option value="sub">サブスク</option><option value="rent">家賃</option></select></label>
+        <label class="field"><span class="label">カテゴリ</span><select id="fd-cat"></select></label>
+      </div>
+      <label class="check-row" for="fd-auto"><input type="checkbox" id="fd-auto" class="switch" checked><span><b>毎月自動で記録する</b><small>その日にアプリを開いたとき記録します。金額が毎月変わるもの（電気代など）は、記録をあとで直せます。</small></span></label>
+      <p id="fd-error" class="error" role="alert"></p>
+      <div class="fd-more">
+        <button type="button" id="fd-move" class="link">目標予算に移す</button>
+        <button type="button" id="fd-delete" class="link danger">消す（解約した）</button>
+      </div>
+      <div class="dlg-actions">
+        <button type="button" id="fd-cancel" class="btn ghost">やめる</button>
+        <button type="submit" class="btn primary">保存する</button>
       </div>
     </form>
   </dialog>

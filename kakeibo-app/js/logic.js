@@ -111,6 +111,7 @@ export function validateBackupData(data) {
     // プロフィールと固定費は、入っているバックアップのときだけ（古いバックアップには無い）
     profile: data.profile,
     recurring: data.recurring,
+    budgetMode: data.budgetMode === 'targets' ? 'targets' : undefined,
     budgets: cleanBudgets(data.budgets),
     categories: {
       expense: clean(cats.expense, DEFAULT_CATEGORIES.expense),
