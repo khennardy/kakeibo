@@ -20,7 +20,7 @@ import {
   findOrCreateFolder, uploadBackup, listBackups, pruneBackups, downloadBackup, revokeToken, DriveAuthError,
 } from './drive.js';
 
-export const APP_VERSION = '1.9.4';
+export const APP_VERSION = '1.9.5';
 const BACKUP_REMIND_DAYS = 14;
 const VIEWS = ['home', 'history', 'budget', 'summary', 'settings'];
 
@@ -332,21 +332,26 @@ function saveMessage(entry) {
     : `${base}。${entry.category}が予算を${formatYen(-row.left)}超えました`;
 }
 
-async function onDelete() {
-  const entry = state.entries.find((e) => e.id === state.editingId);
-  if (!entry) return;
+// 記録を1件消す（いつも確かめてから）。消したら true
+async function confirmDelete(entry) {
   const ok = await confirmDialog({
     title: 'この記録を削除しますか？',
-    message: `${dayLabel(entry.date)} ${entry.category} ${formatYen(entry.amount)}`,
+    message: `${dayLabel(entry.date)} ${entry.category} ${formatYen(entry.amount)}${entry.memo ? `\n${entry.memo}` : ''}`,
     ok: '削除する',
     danger: true,
   });
-  if (!ok) return;
+  if (!ok) return false;
   await db.deleteEntry(entry.id);
   state.entries = state.entries.filter((e) => e.id !== entry.id);
-  resetForm();
+  if (state.editingId === entry.id) resetForm();
   toast('削除しました');
-  showView('history');
+  return true;
+}
+
+async function onDelete() {
+  const entry = state.entries.find((e) => e.id === state.editingId);
+  if (!entry) return;
+  if (await confirmDelete(entry)) showView('history');
 }
 
 // ---------- 一覧の1行 ----------
@@ -357,13 +362,116 @@ function withColor(e, el) {
 }
 function entryRow(e, { showDate = false } = {}) {
   const sub = [showDate ? dayLabel(e.date) : null, e.recurringId ? '毎月' : null, e.memo || null].filter(Boolean).join(' ・ ');
-  return h('li', {},
-    withColor(e, h('button', { type: 'button', class: 'row-btn', onclick: () => startEdit(e) },
-      categoryBadge(e.category, e.type),
-      h('span', { class: 'row-main' },
-        h('span', { class: 'row-title', text: e.category }),
-        sub ? h('span', { class: 'row-sub', text: sub }) : null),
-      h('span', { class: `row-amt ${e.type === 'income' ? 'pos' : ''}`, text: amountText(e) }))));
+  const row = withColor(e, h('button', { type: 'button', class: 'row-btn', 'data-id': e.id },
+    categoryBadge(e.category, e.type),
+    h('span', { class: 'row-main' },
+      h('span', { class: 'row-title', text: e.category }),
+      sub ? h('span', { class: 'row-sub', text: sub }) : null),
+    h('span', { class: `row-amt ${e.type === 'income' ? 'pos' : ''}`, text: amountText(e) })));
+  const del = h('button', { type: 'button', class: 'swipe-del', tabindex: '-1', 'aria-label': `${e.category} ${amountText(e)}を削除`, text: '削除' });
+  const li = h('li', { class: 'swipe' }, del, row);
+  attachRowGestures(li, row, del, e);
+  return li;
+}
+
+// ---------- 行のスワイプと長押し ----------
+const SWIPE_OPEN = 88; // 開いたときにずらす幅（px）
+let openSwipe = null; // いま開いている行
+
+function closeSwipe(except) {
+  if (openSwipe && openSwipe !== except) {
+    openSwipe.classList.remove('open');
+    openSwipe.querySelector('.row-btn').style.transform = '';
+    openSwipe = null;
+  }
+}
+
+function attachRowGestures(li, row, del, entry) {
+  let startX = 0;
+  let startY = 0;
+  let dx = 0;
+  let mode = null; // null → 'swipe' か 'scroll'
+  let pressTimer = null;
+  let suppressClick = false;
+  let base = 0;
+  const cancelPress = () => { if (pressTimer) { clearTimeout(pressTimer); pressTimer = null; } };
+
+  row.addEventListener('pointerdown', (ev) => {
+    if (ev.pointerType === 'mouse' && ev.button !== 0) return;
+    startX = ev.clientX;
+    startY = ev.clientY;
+    dx = 0;
+    mode = null;
+    suppressClick = false;
+    base = li.classList.contains('open') ? -SWIPE_OPEN : 0;
+    closeSwipe(li);
+    cancelPress();
+    pressTimer = setTimeout(() => {
+      pressTimer = null;
+      if (mode) return;
+      suppressClick = true;
+      if (navigator.vibrate) navigator.vibrate(10);
+      openRowMenu(entry);
+    }, 500);
+  });
+  row.addEventListener('pointermove', (ev) => {
+    const mx = ev.clientX - startX;
+    const my = ev.clientY - startY;
+    if (!mode) {
+      if (Math.abs(mx) < 8 && Math.abs(my) < 8) return;
+      cancelPress();
+      // 横に大きく動いたときだけスワイプ。縦はふつうのスクロールのまま
+      mode = Math.abs(mx) > Math.abs(my) * 1.2 ? 'swipe' : 'scroll';
+      if (mode === 'swipe') {
+        li.classList.add('swiping');
+        if (row.setPointerCapture) { try { row.setPointerCapture(ev.pointerId); } catch { /* なくても動く */ } }
+      }
+    }
+    if (mode !== 'swipe') return;
+    dx = Math.max(-SWIPE_OPEN * 1.4, Math.min(0, base + mx));
+    row.style.transform = `translateX(${dx}px)`;
+  });
+  const end = () => {
+    cancelPress();
+    if (mode === 'swipe') {
+      suppressClick = true;
+      li.classList.remove('swiping');
+      const open = dx < -SWIPE_OPEN / 2;
+      li.classList.toggle('open', open);
+      row.style.transform = open ? `translateX(${-SWIPE_OPEN}px)` : '';
+      openSwipe = open ? li : null;
+    }
+    mode = null;
+  };
+  row.addEventListener('pointerup', end);
+  row.addEventListener('pointercancel', () => {
+    cancelPress();
+    if (mode === 'swipe') { li.classList.remove('swiping'); row.style.transform = li.classList.contains('open') ? `translateX(${-SWIPE_OPEN}px)` : ''; }
+    mode = null;
+  });
+  row.addEventListener('contextmenu', (ev) => ev.preventDefault());
+  row.addEventListener('click', (ev) => {
+    if (suppressClick) { ev.preventDefault(); suppressClick = false; return; }
+    if (li.classList.contains('open')) { closeSwipe(); return; }
+    startEdit(entry);
+  });
+  del.addEventListener('click', async () => {
+    const done = await confirmDelete(entry);
+    closeSwipe();
+    if (done) render();
+  });
+}
+
+// 長押しのメニュー（直す・削除する）
+function openRowMenu(entry) {
+  const dlg = $('#row-menu');
+  $('#row-menu-title').textContent = `${entry.category} ${amountText(entry)}`;
+  $('#row-menu-sub').textContent = [dayLabel(entry.date), entry.memo].filter(Boolean).join(' ・ ');
+  const close = () => { if (dlg.open) dlg.close(); };
+  $('#row-menu-edit').onclick = () => { close(); startEdit(entry); };
+  $('#row-menu-delete').onclick = async () => { close(); if (await confirmDelete(entry)) render(); };
+  $('#row-menu-cancel').onclick = close;
+  dlg.showModal();
 }
 
 // ---------- ホーム ----------
@@ -1913,6 +2021,8 @@ function bind() {
   $('#csv-btn').addEventListener('click', exportCsv);
   $('#setup-open').addEventListener('click', () => openSetup(true));
   $('#update-btn').addEventListener('click', checkForUpdate);
+  // 開いている行は、ほかのところを触ったら閉じる
+  document.addEventListener('pointerdown', (ev) => { if (openSwipe && !openSwipe.contains(ev.target)) closeSwipe(); }, true);
   $('#receipt-btn').addEventListener('click', () => $('#receipt-file').click());
   $('#receipt-file').addEventListener('change', onReceiptPicked);
   $('#receipt-form').addEventListener('submit', saveReceipt);
