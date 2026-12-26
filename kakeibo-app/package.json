@@ -4,7 +4,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "test": "node tests/run-tests.mjs && node tests/drive-tests.mjs && node tests/setup-tests.mjs && node tests/receipt-tests.mjs",
+    "test": "node tests/run-tests.mjs && node tests/drive-tests.mjs && node tests/setup-tests.mjs && node tests/receipt-tests.mjs && node tests/extras-tests.mjs",
     "start": "npx http-server -c-1 -p 8080 ."
   }
 }

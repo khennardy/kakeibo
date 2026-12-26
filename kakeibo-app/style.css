@@ -732,3 +732,40 @@ dialog { background: var(--surface); }
 .menu-actions { display: grid; gap: 8px; margin-top: 16px; }
 .menu-actions .btn { margin: 0; min-height: 50px; }
 .btn.danger-fill { background: var(--over); color: var(--on-accent); }
+
+/* 1.9.6：検索・よく使う・貯金の目標 */
+.search-box { display: flex; align-items: center; gap: 8px; background: var(--surface); border: 1px solid var(--edge); border-radius: 999px; padding: 0 16px; margin-bottom: 12px; }
+.search-box .ico { color: var(--muted); width: 20px; height: 20px; }
+.search-box input { background: none; border: 0; padding: 12px 0; min-height: 48px; }
+.search-box input:focus { background: none; border: 0; }
+.search-summary { margin: -4px 8px 12px; }
+.quick-wrap { margin: 0 0 14px; }
+.quick-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; margin: 0 4px 8px; font-size: 13px; font-weight: 700; color: var(--muted); }
+.quick-head small { font-weight: 500; font-size: 12px; }
+.quick-list { display: flex; gap: 8px; overflow-x: auto; padding-bottom: 2px; scrollbar-width: none; }
+.quick-list::-webkit-scrollbar { display: none; }
+.quick-chip {
+  flex: none; display: inline-flex; align-items: center; gap: 6px; border: 0; border-radius: 999px;
+  padding: 8px 14px 8px 8px; min-height: 42px; font-weight: 700; font-size: 14px; color: var(--on-accent);
+  background: color-mix(in srgb, var(--c, var(--butter)) 42%, #f4f1e6); -webkit-touch-callout: none;
+}
+.quick-chip .badge { width: 28px; height: 28px; background: rgba(0, 0, 0, .78); color: color-mix(in srgb, var(--c, var(--butter)) 42%, #f4f1e6); }
+.quick-chip .badge .ico { width: 16px; height: 16px; }
+.quick-chip .amt { opacity: .7; font-weight: 700; }
+.goals-mini { display: block; width: 100%; text-align: left; padding: 16px 18px; margin-bottom: 14px; color: inherit; font: inherit; }
+.goals-mini .bm-head { display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 8px; }
+.goal-line { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 8px; padding: 6px 0; }
+.goal-line + .goal-line { box-shadow: inset 0 1px var(--line); }
+.goal-line b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.goal-line .goal-sub { grid-column: 1 / -1; font-size: 12.5px; color: var(--muted); }
+.goal-bar { grid-column: 1 / -1; display: block; height: 8px; border-radius: 99px; background: var(--sunken); overflow: hidden; margin: 4px 0 2px; }
+.goal-bar span { display: block; height: 100%; border-radius: 99px; background: var(--mint); transition: width var(--t-data) var(--ease); }
+.goal-card { padding: 16px 18px; margin-bottom: 10px; }
+.goal-card .goal-top { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
+.goal-card .goal-top b { font-size: 17px; }
+.goal-card .goal-amt { font-weight: 700; font-size: 15px; white-space: nowrap; }
+.goal-card .goal-actions { display: flex; gap: 8px; margin-top: 10px; }
+.goal-card .goal-actions .btn { min-height: 42px; font-size: 14px; margin: 0; }
+.goal-sub.warn { color: var(--warn); }
+.goal-sub.done { color: var(--mint); }
+#goals-wrap .empty { background: var(--surface); border-radius: var(--r-card); border: 1px solid var(--edge); }

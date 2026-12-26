@@ -66,6 +66,11 @@
             <input type="file" id="receipt-file" accept="image/*" capture="environment" hidden>
           </div>
 
+          <div id="quick-wrap" class="quick-wrap" hidden>
+            <div class="quick-head"><span>よく使う</span><small id="quick-hint" class="muted"></small></div>
+            <div id="quick-list" class="quick-list"></div>
+          </div>
+
           <div class="segmented" role="radiogroup" aria-label="種類">
             <span class="seg-thumb" aria-hidden="true"></span>
             <button type="button" role="radio" data-type="expense" aria-checked="true">支出</button>
@@ -114,6 +119,11 @@
           <span id="home-buckets" class="buckets"></span>
         </button>
 
+        <button type="button" id="home-goals" class="card goals-mini" data-go="budget" hidden>
+          <span class="bm-head"><span class="bm-title">貯金の目標</span><span class="bm-more" aria-hidden="true">見る ›</span></span>
+          <span id="home-goals-list"></span>
+        </button>
+
         <div class="section-head">
           <h2>最近の記録</h2>
           <button type="button" class="link" data-go="history">すべて見る</button>
@@ -133,7 +143,12 @@
         </div>
       </header>
       <div class="pad">
-        <div class="strip card">
+        <label class="search-box" for="history-search">
+          <svg viewBox="0 0 24 24" class="ico" aria-hidden="true"><path d="M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14Z"/><path d="m20 20-4-4"/></svg>
+          <input id="history-search" type="search" enterkeyhint="search" autocomplete="off" placeholder="メモ・お店・カテゴリ・金額で探す" aria-label="記録を探す">
+        </label>
+        <p id="search-summary" class="search-summary muted small" hidden></p>
+        <div class="strip card" id="hist-strip">
           <div><span>収入</span><strong id="hist-income" class="pos"></strong></div>
           <div><span>支出</span><strong id="hist-expense"></strong></div>
           <div><span>収支</span><strong id="hist-balance"></strong></div>
@@ -156,6 +171,14 @@
         <div id="buckets-wrap" class="card buckets-card" hidden>
           <span class="bm-head"><span class="bm-title">今月のお金の分け方</span></span>
           <div id="budget-buckets" class="buckets"></div>
+        </div>
+
+        <div id="goals-wrap">
+          <div class="section-head">
+            <h2>貯金の目標</h2>
+            <button type="button" class="link" id="goal-add">＋ 追加</button>
+          </div>
+          <div id="goals-list"></div>
         </div>
 
         <div id="budget-empty" class="card budget-empty" hidden>
@@ -463,9 +486,42 @@
     <p id="row-menu-sub" class="muted small"></p>
     <div class="menu-actions">
       <button type="button" id="row-menu-edit" class="btn ghost">直す</button>
+      <button type="button" id="row-menu-quick" class="btn ghost">よく使うに入れる</button>
       <button type="button" id="row-menu-delete" class="btn danger-fill">削除する</button>
       <button type="button" id="row-menu-cancel" class="btn ghost">やめる</button>
     </div>
+  </dialog>
+
+  <dialog id="goal-dialog">
+    <form id="goal-form" autocomplete="off">
+      <h3 id="goal-title">貯金の目標</h3>
+      <label class="field"><span class="label">名前</span><input id="gd-name" maxlength="40" placeholder="例：旅行、引っ越し"></label>
+      <div class="fixed-grid">
+        <label class="field"><span class="label">目標の金額</span><span class="yen-field"><span>¥</span><input id="gd-target" inputmode="numeric" placeholder="0"></span></label>
+        <label class="field"><span class="label">いま貯まっている額</span><span class="yen-field"><span>¥</span><input id="gd-saved" inputmode="numeric" placeholder="0"></span></label>
+      </div>
+      <label class="field"><span class="label">いつまでに（なくてもよい）</span><input id="gd-due" type="date"></label>
+      <p id="gd-error" class="error" role="alert"></p>
+      <div class="fd-more"><span></span><button type="button" id="gd-delete" class="link danger">この目標を消す</button></div>
+      <div class="dlg-actions">
+        <button type="button" id="gd-cancel" class="btn ghost">やめる</button>
+        <button type="submit" class="btn primary">保存する</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="goal-move-dialog">
+    <form id="goal-move-form" autocomplete="off">
+      <h3 id="gm-title"></h3>
+      <p class="muted small">貯金の目標の記録だけが変わります。支出の記録にはなりません。</p>
+      <label class="field"><span class="label">金額</span><span class="yen-field big"><span>¥</span><input id="gm-amount" inputmode="numeric" placeholder="0"></span></label>
+      <p id="gm-error" class="error" role="alert"></p>
+      <div class="menu-actions">
+        <button type="submit" id="gm-in" class="btn primary" value="in">入れた</button>
+        <button type="button" id="gm-out" class="btn ghost">引き出した</button>
+        <button type="button" id="gm-cancel" class="btn ghost">やめる</button>
+      </div>
+    </form>
   </dialog>
 
   <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>

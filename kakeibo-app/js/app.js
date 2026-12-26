@@ -10,6 +10,7 @@ import { PRESET_BUDGETS } from './preset.js';
 import { GOOGLE_CLIENT_ID } from './config.js';
 import { monthCsv, csvFileName } from './report.js';
 import { buildPdf, renderReportPages } from './pdf.js';
+import { searchEntries, cleanQuick, sameQuick, quickLabel, MAX_QUICK, cleanGoals, goalStatus } from './extras.js';
 import { imageToBase64, readReceipt, receiptEntries, ReceiptError, PROVIDERS } from './receipt.js';
 import {
   cleanProfile, cleanRecurring, generateRecurring, firstMonthFor, suggestBudgets, monthPlan,
@@ -20,7 +21,7 @@ import {
   findOrCreateFolder, uploadBackup, listBackups, pruneBackups, downloadBackup, revokeToken, DriveAuthError,
 } from './drive.js';
 
-export const APP_VERSION = '1.9.5';
+export const APP_VERSION = '1.9.6';
 const BACKUP_REMIND_DAYS = 14;
 const VIEWS = ['home', 'history', 'budget', 'summary', 'settings'];
 
@@ -46,6 +47,8 @@ const state = {
   budgets: {},
   profile: cleanProfile({}),
   recurring: [],
+  quick: [],
+  goals: [],
   budgetEditing: false,
   type: 'expense',
   category: null,
@@ -248,10 +251,12 @@ function resetForm() {
   $('#cancel-edit').hidden = true;
   $('#delete-entry').hidden = true;
   setType(state.type);
+  if (state.quick) renderQuick();
 }
 
 function startEdit(entry) {
   state.editingId = entry.id;
+  $('#quick-wrap').hidden = true;
   state.category = entry.category;
   setType(entry.type);
   $('#amount').value = String(entry.amount);
@@ -469,6 +474,10 @@ function openRowMenu(entry) {
   $('#row-menu-sub').textContent = [dayLabel(entry.date), entry.memo].filter(Boolean).join(' ・ ');
   const close = () => { if (dlg.open) dlg.close(); };
   $('#row-menu-edit').onclick = () => { close(); startEdit(entry); };
+  const inQuick = state.quick.some((q) => sameQuick(q, entry));
+  $('#row-menu-quick').textContent = inQuick ? 'よく使うに入っています' : 'よく使うに入れる';
+  $('#row-menu-quick').disabled = inQuick;
+  $('#row-menu-quick').onclick = async () => { close(); await addQuick(entry); };
   $('#row-menu-delete').onclick = async () => { close(); if (await confirmDelete(entry)) render(); };
   $('#row-menu-cancel').onclick = close;
   dlg.showModal();
@@ -511,6 +520,8 @@ function renderHome() {
     note.textContent = s.count ? '収入を記録するか、はじめの設定で月収を入れると、使えるお金がわかります' : '今月の記録はまだありません';
   }
   renderHomeBudget(month);
+  renderGoals();
+  renderQuick();
   const recent = recentEntries(state.entries, 5);
   const list = $('#recent-list');
   list.replaceChildren(...recent.map((e) => entryRow(e, { showDate: true })));
@@ -570,6 +581,8 @@ function renderBudget() {
   $('#preset-again').hidden = !has || editing || !hasPreset;
   if (hasPreset) renderPresetNotes();
   const plan = planFor(state.month);
+  $('#goals-wrap').hidden = editing;
+  if (!editing) renderGoals();
   $('#buckets-wrap').hidden = editing;
   $('#fixed-wrap').hidden = editing;
   if (!editing) {
@@ -861,6 +874,21 @@ function renderMonthLabels() {
 }
 
 function renderHistory() {
+  const q = $('#history-search').value.trim();
+  $('#hist-strip').hidden = Boolean(q);
+  $('#search-summary').hidden = !q;
+  for (const b of $$('#view-history .month-nav')) b.style.visibility = q ? 'hidden' : '';
+  if (q) {
+    const found = searchEntries(state.entries, q);
+    const out = found.filter((e) => e.type === 'expense').reduce((a, e) => a + e.amount, 0);
+    $('#search-summary').textContent = found.length
+      ? `${found.length}件見つかりました（すべての月から）${out ? `・支出の合計 ${formatYen(out)}` : ''}`
+      : '見つかりませんでした。ほかの言葉や金額で探してみてください';
+    $('#history-list').replaceChildren(...groupByDate(found).map(({ date, items }) => h('div', { class: 'day' },
+      h('div', { class: 'day-head' }, h('span', { text: `${date.slice(0, 4)}年 ${dayLabel(date)}` })),
+      h('ul', { class: 'list card' }, ...items.map((e) => entryRow(e))))));
+    return;
+  }
   const s = summarize(state.entries, state.month);
   $('#hist-income').textContent = formatYen(s.income);
   $('#hist-expense').textContent = formatYen(s.expense);
@@ -1252,12 +1280,16 @@ async function importBackupText(text, label) {
   const recurring = data.recurring !== undefined ? cleanRecurring(data.recurring) : undefined;
   // 古いバックアップの予算は固定費の分を含むので、目標予算だけにする
   if (data.budgetMode !== 'targets') data.budgets = toTargetBudgets(data.budgets, recurring || state.recurring);
-  await db.replaceAll(data.entries, data.categories, data.budgets, { profile, recurring, budgetMode: 'targets' });
+  const quick = data.quick !== undefined ? cleanQuick(data.quick) : undefined;
+  const goals = data.goals !== undefined ? cleanGoals(data.goals) : undefined;
+  await db.replaceAll(data.entries, data.categories, data.budgets, { profile, recurring, quick, goals, budgetMode: 'targets' });
   state.entries = data.entries;
   state.categories = data.categories;
   state.budgets = data.budgets;
   if (profile) state.profile = profile;
   if (recurring) state.recurring = recurring;
+  if (quick) state.quick = quick;
+  if (goals) state.goals = goals;
   resetForm();
   toast(`${data.entries.length}件の記録を戻しました`);
   render();
@@ -1294,6 +1326,180 @@ async function renderStorageStatus() {
       ? 'このブラウザはデータを消さずに残す設定になっています。'
       : 'ホーム画面に追加して使うと、データが消されにくくなります。';
   } catch { el.textContent = ''; }
+}
+
+// ---------- よく使う記録 ----------
+async function saveQuick() { await db.setMeta('quick', state.quick); }
+
+async function addQuick(entry) {
+  if (state.quick.some((q) => sameQuick(q, entry))) { toast('もう「よく使う」に入っています'); return; }
+  if (state.quick.length >= MAX_QUICK) { toast(`「よく使う」は${MAX_QUICK}個までです。いらないものを長押しして外してください`); return; }
+  state.quick = cleanQuick([...state.quick, { id: newId().replace(/[^A-Za-z0-9_-]/g, '').slice(0, 40) || `q${Date.now()}`, type: entry.type, category: entry.category, amount: entry.amount, memo: entry.memo || '' }]);
+  await saveQuick();
+  renderQuick();
+  toast(`「${quickLabel(entry)} ${formatYen(entry.amount)}」をよく使うに入れました。記録の画面からワンタップで記録できます`);
+}
+
+// ワンタップで今日の記録にする（すぐ取り消せる）
+async function useQuick(q) {
+  const now = Date.now();
+  const entry = { id: newId(), type: q.type, amount: q.amount, date: todayISO(), category: q.category, memo: q.memo, createdAt: now, updatedAt: now };
+  await db.putEntry(entry);
+  state.entries.push(entry);
+  render();
+  toast(`${quickLabel(q)} ${amountText(entry)} を記録しました`, {
+    label: '取り消す',
+    run: async () => {
+      await db.deleteEntry(entry.id);
+      state.entries = state.entries.filter((e) => e.id !== entry.id);
+      render();
+      toast('取り消しました');
+    },
+  });
+}
+
+async function removeQuick(q) {
+  const ok = await confirmDialog({ title: `「${quickLabel(q)}」をよく使うから外しますか？`, message: 'これまでの記録はそのまま残ります。', ok: '外す' });
+  if (!ok) return;
+  state.quick = state.quick.filter((x) => x.id !== q.id);
+  await saveQuick();
+  renderQuick();
+}
+
+function renderQuick() {
+  const wrap = $('#quick-wrap');
+  const editing = Boolean(state.editingId);
+  wrap.hidden = editing || (!state.quick.length && !state.entries.length);
+  $('#quick-hint').textContent = state.quick.length ? 'タップで今日の記録・長押しで外す' : '記録を長押しすると、ここに入れられます';
+  $('#quick-list').replaceChildren(...state.quick.map((q) => {
+    const chip = h('button', { type: 'button', class: 'quick-chip', 'aria-label': `${quickLabel(q)} ${formatYen(q.amount)}を今日の記録にする` },
+      categoryBadge(q.category, q.type), h('span', { text: quickLabel(q) }), h('span', { class: 'amt', text: formatYen(q.amount) }));
+    chip.style.setProperty('--c', categoryStyle(q.category, q.type).color);
+    let timer = null;
+    let long = false;
+    chip.addEventListener('pointerdown', () => { long = false; timer = setTimeout(() => { long = true; timer = null; removeQuick(q); }, 550); });
+    const stop = () => { if (timer) { clearTimeout(timer); timer = null; } };
+    chip.addEventListener('pointerup', stop);
+    chip.addEventListener('pointercancel', stop);
+    chip.addEventListener('pointermove', (ev) => { if (Math.abs(ev.movementX || 0) + Math.abs(ev.movementY || 0) > 6) stop(); });
+    chip.addEventListener('contextmenu', (ev) => ev.preventDefault());
+    chip.addEventListener('click', (ev) => { if (long) { ev.preventDefault(); long = false; return; } useQuick(q); });
+    return chip;
+  }));
+}
+
+// ---------- 貯金の目標 ----------
+async function saveGoals() { await db.setMeta('goals', state.goals); }
+const goalEdit = { id: null };
+
+function goalSubText(g, st) {
+  if (st.done) return ['目標に届きました', 'done'];
+  if (st.overdue) return [`期日（${dayLabel(g.due)}）を過ぎました・あと ${formatYen(st.left)}`, 'warn'];
+  if (g.due) return [`あと ${formatYen(st.left)}・${g.due.slice(0, 4)}年${dayLabel(g.due)}まで・月 ${formatYen(st.perMonth)} ずつ（あと${st.monthsLeft}回）`, ''];
+  return [`あと ${formatYen(st.left)}`, ''];
+}
+
+function goalBar(st) {
+  const fill = h('span');
+  fill.style.width = `${Math.round(st.ratio * 100)}%`;
+  return h('span', { class: 'goal-bar', 'aria-hidden': 'true' }, fill);
+}
+
+function renderGoals() {
+  const today = todayISO();
+  // ホームの小さいカード（2つまで）
+  const home = $('#home-goals');
+  home.hidden = !state.goals.length;
+  $('#home-goals-list').replaceChildren(...state.goals.slice(0, 2).map((g) => {
+    const st = goalStatus(g, today);
+    const [sub, cls] = goalSubText(g, st);
+    return h('span', { class: 'goal-line' }, h('b', { text: g.name }), h('span', { text: `${formatYen(g.saved)} / ${formatYen(g.target)}` }), goalBar(st), h('span', { class: `goal-sub ${cls}`, text: sub }));
+  }));
+  // 予算の画面
+  const list = $('#goals-list');
+  if (!state.goals.length) {
+    list.replaceChildren(h('p', { class: 'empty', text: '旅行や引っ越しなど、貯めたいお金の目標を入れると、あといくら・月にいくら貯めればよいかがわかります' }));
+    return;
+  }
+  list.replaceChildren(...state.goals.map((g) => {
+    const st = goalStatus(g, today);
+    const [sub, cls] = goalSubText(g, st);
+    return h('div', { class: 'card goal-card' },
+      h('div', { class: 'goal-top' }, h('b', { text: g.name }), h('span', { class: 'goal-amt', text: `${formatYen(g.saved)} / ${formatYen(g.target)}（${Math.round(st.ratio * 100)}%）` })),
+      goalBar(st),
+      h('p', { class: `goal-sub ${cls}`, text: sub }),
+      h('div', { class: 'goal-actions' },
+        h('button', { type: 'button', class: 'btn primary', text: '＋ 入れた', onclick: () => openGoalMove(g.id) }),
+        h('button', { type: 'button', class: 'btn ghost', text: '直す', onclick: () => openGoalDialog(g.id) })));
+  }));
+}
+
+function openGoalDialog(id = null) {
+  const g = id ? state.goals.find((x) => x.id === id) : null;
+  goalEdit.id = g ? g.id : null;
+  $('#goal-title').textContent = g ? '目標を直す' : '貯金の目標を追加';
+  $('#gd-name').value = g ? g.name : '';
+  $('#gd-target').value = g ? String(g.target) : '';
+  $('#gd-saved').value = g ? String(g.saved) : '';
+  $('#gd-due').value = g ? g.due : '';
+  $('#gd-error').textContent = '';
+  $('#gd-delete').hidden = !g;
+  $('#goal-dialog').showModal();
+}
+
+async function saveGoal(ev) {
+  ev.preventDefault();
+  const target = parseAmount($('#gd-target').value);
+  const savedRaw = $('#gd-saved').value.trim();
+  const saved = !savedRaw || /^[0０]+$/.test(savedRaw) ? 0 : parseAmount(savedRaw);
+  if (!target || target < 1) { $('#gd-error').textContent = '目標の金額を数字で入れてください'; return; }
+  if (saved == null || saved < 0) { $('#gd-error').textContent = 'いま貯まっている額は数字で入れてください'; return; }
+  const old = state.goals.find((x) => x.id === goalEdit.id);
+  const g = { ...(old || { log: [] }), id: old ? old.id : `g${Date.now().toString(36)}`, name: $('#gd-name').value.trim() || '目標', target, saved, due: $('#gd-due').value || '' };
+  state.goals = cleanGoals(old ? state.goals.map((x) => (x.id === g.id ? g : x)) : [...state.goals, g]);
+  await saveGoals();
+  $('#goal-dialog').close();
+  renderGoals();
+  toast(old ? '目標を保存しました' : `「${g.name}」の目標を追加しました`);
+}
+
+async function deleteGoal() {
+  const g = state.goals.find((x) => x.id === goalEdit.id);
+  if (!g) return;
+  $('#goal-dialog').close();
+  const ok = await confirmDialog({ title: `「${g.name}」の目標を消しますか？`, message: '目標と、入れた・引き出したの記録が消えます。支出の記録には関係ありません。', ok: '消す', danger: true });
+  if (!ok) return;
+  state.goals = state.goals.filter((x) => x.id !== g.id);
+  await saveGoals();
+  renderGoals();
+  toast('目標を消しました');
+}
+
+const goalMove = { id: null };
+function openGoalMove(id) {
+  const g = state.goals.find((x) => x.id === id);
+  if (!g) return;
+  goalMove.id = id;
+  $('#gm-title').textContent = `「${g.name}」に入れた・引き出した`;
+  $('#gm-amount').value = '';
+  $('#gm-error').textContent = '';
+  $('#goal-move-dialog').showModal();
+}
+
+async function moveGoal(sign) {
+  const g = state.goals.find((x) => x.id === goalMove.id);
+  const n = parseAmount($('#gm-amount').value);
+  if (!g) return;
+  if (!n || n < 1) { $('#gm-error').textContent = '金額を数字で入れてください'; return; }
+  const amount = sign * n;
+  const saved = Math.max(0, g.saved + amount);
+  const updated = { ...g, saved, log: [...g.log, { date: todayISO(), amount }] };
+  state.goals = cleanGoals(state.goals.map((x) => (x.id === g.id ? updated : x)));
+  await saveGoals();
+  $('#goal-move-dialog').close();
+  renderGoals();
+  const st = goalStatus(updated, todayISO());
+  toast(st.done ? `「${g.name}」の目標に届きました！` : `「${g.name}」：${formatYen(saved)}（あと ${formatYen(st.left)}）`);
 }
 
 // ---------- レシートの読み取り（AI） ----------
@@ -1878,6 +2084,8 @@ function backupPayload() {
     budgetMode: 'targets',
     profile: state.profile,
     recurring: state.recurring,
+    quick: state.quick,
+    goals: state.goals,
   };
 }
 
@@ -2021,6 +2229,14 @@ function bind() {
   $('#csv-btn').addEventListener('click', exportCsv);
   $('#setup-open').addEventListener('click', () => openSetup(true));
   $('#update-btn').addEventListener('click', checkForUpdate);
+  $('#history-search').addEventListener('input', () => renderHistory());
+  $('#goal-add').addEventListener('click', () => openGoalDialog());
+  $('#goal-form').addEventListener('submit', saveGoal);
+  $('#gd-cancel').addEventListener('click', () => $('#goal-dialog').close());
+  $('#gd-delete').addEventListener('click', deleteGoal);
+  $('#goal-move-form').addEventListener('submit', (ev) => { ev.preventDefault(); moveGoal(1); });
+  $('#gm-out').addEventListener('click', () => moveGoal(-1));
+  $('#gm-cancel').addEventListener('click', () => $('#goal-move-dialog').close());
   // 開いている行は、ほかのところを触ったら閉じる
   document.addEventListener('pointerdown', (ev) => { if (openSwipe && !openSwipe.contains(ev.target)) closeSwipe(); }, true);
   $('#receipt-btn').addEventListener('click', () => $('#receipt-file').click());
@@ -2155,6 +2371,10 @@ async function init() {
     const [profile, recurring] = await Promise.all([db.getMeta('profile'), db.getMeta('recurring')]);
     state.profile = cleanProfile(profile);
     state.recurring = cleanRecurring(recurring);
+  } catch { /* なくても使える */ }
+  try {
+    state.quick = cleanQuick(await db.getMeta('quick'));
+    state.goals = cleanGoals(await db.getMeta('goals'));
   } catch { /* なくても使える */ }
   // 1.7.0までの予算には固定費の分も入っていたので、目標予算だけにする（1回だけ）
   try {
